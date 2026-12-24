@@ -201,4 +201,11 @@ scrolling checked, no driver error. Open: `go103-onepicture.sh` works by hand, b
   key held: held 3 to 10 s in the bootloader, released, then pressed 5 times with at most 2 s for each step, starts **recovery**. (`BootIntoDload` and
   `BootIntoFastboot` need a volume-down key, which this tablet lacks.) `recovery_a` is its own partition and is not written. It has `fastbootd` and
   sideload; `fastbootd` should be able to write stock `system_a` on this unlocked tablet. **To prove first: the key pattern, and that its menu can be seen and used.**
-- Still not covered: power lost while `system` is being written, then a start before the write is finished.
+- **Way back over the normal cable, tried on the tablet 2026-12-24 [M]:** `adb reboot recovery` shows a usable menu (adb there is unauthorized); "Enter fastboot" gives
+  `fastbootd` (`is-userspace: yes`, `unlocked: yes`, sees `super`, `system_a`, `vbmeta_a`, `metadata`, `boot_a`). `fastboot reboot bootloader` and from there
+  `fastboot reboot fastboot` both work without touching the tablet, `fastboot reboot` returns to BOOX. A failed early start goes to the bootloader (`init`'s
+  default), so the computer can bring it to `fastbootd`. This replaces "the bootloader strands this tablet" above. **No write through `fastbootd` has been tried.**
+- The power-key pattern did not start recovery in the owner's tries. Do not count on it.
+- **Interrupted install:** `install.py` first puts `boot-fastboot` into `misc` and removes it last, so a start in between should lead to `fastbootd` (`abl_a` checks for
+  that word). `test/install_sim.py`: 11 checks on a pretend tablet, torn writes and a wrong tablet included.
+- Left: a start that hangs or crashes in the kernel without restarting into the bootloader. The kernel, drivers and system are those of the trials.

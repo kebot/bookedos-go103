@@ -7,7 +7,7 @@
     install.py install --yes-erase-this-tablet      write to the tablet (in EDL), read back, restart
     install.py restore --yes-erase-this-tablet      the same with the stock bytes
 
-Written, and nothing else: the first 1 MiB of super (only slot 0 of its table changes), the place of the new system in super, vbmeta_a,
+Written, and nothing else: a marker in the first sector of misc (put back at the end), the first 1 MiB of super (only slot 0 of its table changes), the place of the new system in super, vbmeta_a,
 metadata, the first 16 MiB of userdata. vendor_a, boot_a, the partition tables and every calibration partition are only read.
 """
 import hashlib, json, os, shutil, struct, subprocess, sys, tempfile, time
@@ -22,7 +22,7 @@ OUT, B0, B4 = F / "out/install", F / "backup/pass1/lun0_0_1116712.bin", F / "bac
 IMG = F / "out/system-install.img"
 E2 = Path("/opt/homebrew/opt/e2fsprogs/sbin")
 S, MB = 4096, 1 << 20
-SUPER, METADATA, USERDATA, VBMETA = 8712, 1106472, 1116712, 90294      # first sectors (4096 bytes); super..userdata on LUN 0, vbmeta_a on LUN 4
+SUPER, METADATA, USERDATA, VBMETA, MISC = 8712, 1106472, 1116712, 90294, 8200      # first sectors (4096 bytes); super..userdata on LUN 0, vbmeta_a on LUN 4
 SUPER_SIZE, WIPE = 4 << 30, 16 * MB
 WANT = {0: {"super": (8712, 1057287), "metadata": (1106472, 1110567), "userdata": (1116712, 14507002)},
         4: {"vbmeta_a": (90294, 90309)}}
@@ -255,6 +255,23 @@ def edl(*a, ok=None):
     return r
 
 
+def marked(sector):
+    """misc's first sector with the message that sends the bootloader to recovery's fastboot: an interrupted write lands there, not in half a system"""
+    return b"boot-fastboot".ljust(32, b"\0") + b"\0" * 32 + b"recovery\n--fastboot\n".ljust(768, b"\0") + sector[832:]
+
+
+def put(name, lun, sector, sectors, f, want, x):
+    """write until it reads back right, at most twice; a range that is right already is left alone"""
+    for go in range(3):
+        if sha(read(lun, sector, sectors, x)) == want:
+            print(f"{name}: verified", flush=True)
+            return
+        if go < 2:
+            print(f"writing {name} ({sectors * S / MB:.1f} MiB)", flush=True)
+            edl("ws", sector, f, f"--lun={lun}")
+    die(f"{name} does not read back right after two writes. The tablet stays in EDL: do not restart it")
+
+
 def read(lun, sector, n, dst):
     for _ in range(2):
         Path(dst).unlink(missing_ok=True)
@@ -281,22 +298,18 @@ def write(side):
             a = SUPER + off // S
             if off % S or n % S or sha(read(0, a, n // S, x)) != sha(B0, a * S, n):
                 die("vendor_a differs from the backup; nothing written")
-        if any(read(0, 8200, 1, x).read_bytes()[:32]):
-            die("misc holds a boot command; nothing written")
+        misc = read(0, MISC, 1, x).read_bytes()
+        clean = b"\0" * 832 + misc[832:]
+        if misc not in (clean, marked(clean)):
+            die("misc holds an unknown message; nothing written")
+        (t / "clean").write_bytes(clean); (t / "marked").write_bytes(marked(clean))
+        put("marker", 0, MISC, 1, t / "marked", sha(t / "marked"), x)
         for r in m["ranges"]:
-            f = OUT / side / r["name"]
-            for go in range(3):
-                got = sha(read(r["lun"], r["sector"], r["sectors"], x))
-                if got == r[side]:
-                    break
-                if go == 2:
-                    die(f"{r['name']} does not read back right after two writes. The tablet stays in EDL: do not restart it")
-                print(f"writing {r['name']} ({r['sectors'] * S // MB} MiB)", flush=True)
-                edl("ws", r["sector"], f, f"--lun={r['lun']}")
-            print(f"{r['name']}: verified", flush=True)
+            put(r["name"], r["lun"], r["sector"], r["sectors"], OUT / side / r["name"], r[side], x)
         for lun, b in ((0, B0), (4, B4)):
             if sha(read(lun, 0, 6, x)) != sha(b, 0, 6 * S):
                 die("a partition table changed. The tablet stays in EDL")
+        put("marker removed", 0, MISC, 1, t / "clean", sha(t / "clean"), x)
     edl("reset")
     print("ALL WRITTEN AND VERIFIED, restarting")
 
