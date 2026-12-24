@@ -966,7 +966,7 @@ static int boot_lock_started = 0, boot_lock_shown = 0, boot_rewakes = 0, wake_tr
 static int have_prev;   /* the screencap detector's memory, defined with it far below */
 static void tapcheck_touch_down(void);   /* the tap check's own picture of the screen, taken as the finger lands (defined with the detector) */
 static double page_hold_until = 0, page_look_from = 0;   /* a commanded page turn's hold (page_hold), and the press whose page is still to be seen on the glass (0: none) */
-static double hold_until = 0; static int hold_paint_on_expiry = 0; static int settle_retry = 0; static double late_full_at = 0;   /* one whole-screen partial repaint a second after a transition whose system bars slide in after the first paint */   /* a transient hold that ran out without its release event still paints what is there */   /* short freeze while a transient (stock shade under our gesture) is replaced */
+static double go103_panel_at = 0; static double hold_until = 0; static int hold_paint_on_expiry = 0; static int settle_retry = 0; static double late_full_at = 0;   /* one whole-screen partial repaint a second after a transition whose system bars slide in after the first paint */   /* a transient hold that ran out without its release event still paints what is there */   /* short freeze while a transient (stock shade under our gesture) is replaced */
 /* look_again (2026-11-11): when refresh_rect refuses a light picture over a dark page of the same app until a second look
    (0.4 s on), the moment that look is due. The settle tries again then whether or not another frame arrives: a page
    that is still after the turn brings none, so the refused page stayed off the panel until the next change (Libby,
@@ -5537,7 +5537,8 @@ static void handle_event_any(const char *line) {
             want_full = 1; dirty = 1; fprintf(stderr, "epdbridge: quick panel already up, repainting it\n");
         } else {
             hold_until = now() + 1.2; hold_paint_on_expiry = 1;
-            { char cmd[512]; snprintf(cmd, sizeof cmd, "/system/bin/cmd statusbar collapse >/dev/null 2>&1; /system/bin/am start -n com.bookedos.epdsettings/.QuickPanelActivity%s%s >/dev/null 2>&1 &", over_pkg_arg()[0] ? " --es pkg " : "", over_pkg_arg()); system(cmd); }   /* the app it opens over (R3.2) */
+            if (!strstr(ev, " started")) { char cmd[512];   /* Go 10.3: the helper has started it itself */
+              snprintf(cmd, sizeof cmd, "/system/bin/cmd statusbar collapse >/dev/null 2>&1; /system/bin/am start -n com.bookedos.epdsettings/.QuickPanelActivity%s%s >/dev/null 2>&1 &", over_pkg_arg()[0] ? " --es pkg " : "", over_pkg_arg()); system(cmd); }   /* the app it opens over (R3.2) */
             if (shade_open) { shade_open = 0; system("/system/bin/cmd statusbar send-disable-flag statusbar-expansion quick-settings >/dev/null 2>&1 &"); }
             fprintf(stderr, "epdbridge: quick panel\n");
         }
@@ -5610,7 +5611,7 @@ static void handle_event_any(const char *line) {
            partial rewrites every changed pixel and leaves none. So apply the same "nothing to clean"
            test the app-switch clean already uses, and otherwise just mark the frame dirty and let the
            ordinary settled path paint the panel with no flash at all. */
-        if (strstr(ev, "QuickPanelActivity") && hold_until > 0) { hold_until = 0; hold_paint_on_expiry = 0; pending = 0; if (a2_ghost || gx0 >= 0) want_full = 1; else dirty = 1; }   /* our panel is up: draw it once, and flash only if there is residue to clear */
+        if (strstr(ev, "QuickPanelActivity") && hold_until > 0) { if (IS_GO103) go103_panel_at = now(); hold_until = 0; hold_paint_on_expiry = 0; pending = 0; if (a2_ghost || gx0 >= 0) want_full = 1; else dirty = 1; }   /* our panel is up: draw it once, and flash only if there is residue to clear */
         if (shade_open && strcmp(pkg, "com.android.systemui") != 0) { shade_open = 0; system("/system/bin/cmd statusbar send-disable-flag statusbar-expansion quick-settings >/dev/null 2>&1 &"); }   /* shade closed: block the stock gesture again */
         {   /* light_sys: SystemUI's window in front (the shade, quick settings); its going cleans the screen under it */
             int su = !strcmp(pkg, "com.android.systemui") && strncmp(cls, "keyguard=", 9);
@@ -12504,6 +12505,16 @@ int main(int argc, char **argv) {
             else if (pending || !regions) { int rr = refresh(wave_small, 0); if (rr == 0) { pending = 0; fprintf(stderr, "epdbridge: settled while the gate was running, painted after it\n"); } else if (rr == -2) settle_retry = 1; }
         }
         if (__atomic_exchange_n(&qs_done, 0, __ATOMIC_ACQ_REL) && hold_paint_on_expiry && hold_until > t + 0.25) hold_until = t + 0.25;   /* an app tile's click went through: what it left is painted once the shade has closed */
+        /* Go 10.3 (the owner: "the quick setting takes ages to appear"): the settle painted the panel 0.5 s after it was up, in GC16.
+           It is black on white: shown at once in DU; the settle's quality paint follows as before and takes what DU leaves. */
+        if (go103_panel_at > 0) {
+            if (screen_off || sleeping || pen_down || strcmp(fg_pkg, "com.bookedos.epdsettings") || t - go103_panel_at > 0.8) go103_panel_at = 0;
+            else if ((t - last_frame > 0.03 || t - go103_panel_at > 0.12) && t >= busy_until && !driver_busy(t) && plot_fb() && fb_map) {
+                double since = t - go103_panel_at; go103_panel_at = 0;
+                struct ebc_update u; memset(&u, 0, sizeof u); u.width = SCREEN_W; u.height = SCREEN_H; u.waveform_mode = WAVE_A2; u.update_mode = UPD_PARTIAL; u.temp = 0x1000; u.update_marker = ++marker;
+                int rc = eng_ioctl_update(&u); dirty = 1; busy_until = now() + 0.3; fprintf(stderr, "epdbridge: quick panel shown in DU %.0f ms after its window (rc %d)\n", since * 1000, rc);
+            }
+        }
         if (hold_paint_on_expiry && hold_until > 0 && t >= hold_until) { hold_until = 0; hold_paint_on_expiry = 0; dirty = 1; fprintf(stderr, "epdbridge: hold ran out without its release event, painting what is there\n"); }
         if (unlock_hold_cap > 0) {
             if (t >= unlock_hold_cap) { unlock_hold_cap = 0; hold_until = 0; want_full = 1; late_full_at = t + 1.2; boot_home_wait = 0; wake_flash = cfg_wake_clean && !selfclean_pkg(fg_pkg); fprintf(stderr, "epdbridge: unlock: hold capped, painting what is there\n"); }

@@ -93,3 +93,7 @@ Same evening, asked by the owner ("why I still see the android native dropdown")
 Alerts is always in the panel and is the way to Android's notifications. A swipe down on the home screen opened them too and Launcher3 has no switch for it: the helper closes them
 and opens the panel (`homeShade`), not over apps, not after Alerts, not at a wake [M]. epdsettings 28 runs from `/data` until the next image. The owner has allowed installs of
 app and system updates without asking each time.
+
+"The quick setting takes ages to appear" (the owner): 0.95 s from the swipe to the first drawing, that one in GC16. Now the helper starts the panel itself (`OPEN_PANEL started`) and
+the engine shows it in DU as soon as its window is up, the quality paint after it: 0.37 to 0.58 s in five of six tries, 0.77 s in one where the DU step was skipped (not looked into) [M].
+In build **go103-install-20261224-221421** (epdsettings 29, `go103-steps.sh` step 3), not on the tablet yet.

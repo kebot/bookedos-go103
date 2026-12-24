@@ -214,8 +214,8 @@ class EinkEventService : AccessibilityService() {
                         val right = e.rawX > screenWidth() / 2   /* the width now: after a rotation dm still held the old one */
                         val t = android.os.SystemClock.uptimeMillis()
                         val what = stripSwipe(go103Device, right, t - panelAskedAt)
-                        if (what == "OPEN_PANEL") panelAskedAt = t
-                        if (what != null) emit(this, what); Log.i("EinkEvents", "edge strip swipe -> ${what ?: "again, dropped"}")
+                        if (what == "OPEN_PANEL") { panelAskedAt = t; openPanel() } else if (what != null) emit(this, what)
+                        Log.i("EinkEvents", "edge strip swipe -> ${what ?: "again, dropped"}")
                     }
                 }
                 when (e.actionMasked) {
@@ -618,6 +618,14 @@ class EinkEventService : AccessibilityService() {
      */
     private var shadeUp = false
     private var appWindow: Pair<String, String>? = null
+    /** The Go 10.3: started from here, a shell and `am` less than through the display service, which is only told. Elsewhere it opens the panel. */
+    private fun openPanel() {
+        if (!go103Device) { emit(this, "OPEN_PANEL"); return }
+        emit(this, "OPEN_PANEL started")   // first: the display service holds the frames of the way there
+        val i = Intent(this, QuickPanelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        appWindow?.first?.let { i.putExtra("pkg", it) }
+        try { startActivity(i) } catch (e: Exception) { Log.w("EinkEvents", "panel", e); emit(this, "OPEN_PANEL") }
+    }
     private var screenAt = -10_000L
     /**
      * The Go 10.3's home screen pulls Android's notifications down with a swipe anywhere on it, and has no switch for that
@@ -630,7 +638,7 @@ class EinkEventService : AccessibilityService() {
         val list = try { windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && it.isFocused && it.title.isNullOrEmpty() } } catch (_: Exception) { false }
         if (!list || !replaceShade(appWindow?.first == homePkg, t - alertsAt, t - screenAt)) return
         performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
-        if (stripSwipe(true, false, t - panelAskedAt) != null) { panelAskedAt = t; emit(this, "OPEN_PANEL") }
+        if (stripSwipe(true, false, t - panelAskedAt) != null) { panelAskedAt = t; openPanel() }
     }
     private fun shadeCheck() {
         val up = keyguardUp() == 0 && try {
