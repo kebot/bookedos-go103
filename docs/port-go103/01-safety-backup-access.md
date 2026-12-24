@@ -190,3 +190,15 @@ the black and white look (`go103-look.sh`, plan 05).
 Its first start took about 100 s and set up engine, look, bottom row and wallpaper by itself. All apps, sleep picture, pen and
 scrolling checked, no driver error. Open: `go103-onepicture.sh` works by hand, but its line from the start was not found
 (the kernel log had wrapped); the app that caused the crash is gone and the engine makes the same call.
+
+## Permanent install: owner's decision and preparation, 2026-12-24
+**The owner accepted the risk of a permanent install.** Prepared offline, nothing written to the tablet yet:
+- `build_trial.py --install`: the same system, but it confirms its own starts (`go103-selfcheck.sh`, 41 s on the running trial) and has the swipe lock screen off.
+- `install.py build | check | install | restore`: writes only slot 0 of the `super` table, the new system from 1 MiB into `super`, `vbmeta_a` (unsigned,
+  flags 2), an emptied `metadata`, and zeros over the first 16 MiB of `userdata`. `vendor_a` stays where it is. **Rehearsed on a copy of the backup, both ways:**
+  every byte outside those ranges unchanged, stock `system_a` back bit for bit. The part that talks to the tablet has not run.
+- **Correction: there is a way in without Android and without a cable** (read from this tablet's `abl_a`; not tried yet). Starting with the power
+  key held: held 3 to 10 s in the bootloader, released, then pressed 5 times with at most 2 s for each step, starts **recovery**. (`BootIntoDload` and
+  `BootIntoFastboot` need a volume-down key, which this tablet lacks.) `recovery_a` is its own partition and is not written. It has `fastbootd` and
+  sideload; `fastbootd` should be able to write stock `system_a` on this unlocked tablet. **To prove first: the key pattern, and that its menu can be seen and used.**
+- Still not covered: power lost while `system` is being written, then a start before the write is finished.

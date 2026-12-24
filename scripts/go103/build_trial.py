@@ -24,6 +24,18 @@ REMOVE = (
     "/system/bin/snapshotctl", "/system/bin/uncrypt", "/system/bin/clean_scratch_files",
     *(f"{INIT}/{n}.rc" for n in ("phh-ota", "phh-remotectl", "twrp", "update_engine", "update_verifier", "misctrl", "kcmdlinectrl", "uncrypt",
                                  "clean_scratch_files", "8849-proinfo")))
+SELFCHECK = b"""
+# the installed system confirms its own starts
+service go103-selfcheck /system/bin/sh /system/bin/go103-selfcheck.sh
+    user root
+    group root
+    seclabel u:r:su:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start go103-selfcheck
+"""
 PROPS = """
 # --- Go 10.3 trial ---
 ro.debuggable=1
@@ -112,13 +124,14 @@ def main():
     for n in ("base", "virt-apex", "guard", "engine", "matrix5", "stock-system", "adb-key", "avbtool", "key", "out"):
         p.add_argument("--" + n, type=Path, required=True)
     p.add_argument("--apps", type=Path, nargs="*", default=[], help="APKs, each into /system/product/app/<file name>")
+    p.add_argument("--install", action="store_true", help="the permanent system: it confirms its own starts (go103-selfcheck.sh)")
     a = p.parse_args()
     for f in (a.base, a.virt_apex, a.guard, a.engine, a.matrix5, a.stock_system, a.adb_key, a.avbtool, a.key, *a.apps):
         if not f.is_file():
             raise SystemExit(f"missing: {f}")
     if a.base.stat().st_size != BASE_SIZE:
         raise SystemExit("not the pinned base image")
-    build = time.strftime("go103-trial-%Y%m%d-%H%M%S")
+    build = time.strftime(f"go103-{'install' if a.install else 'trial'}-%Y%m%d-%H%M%S")
     with tempfile.TemporaryDirectory(dir=a.out.parent) as t:
         t = Path(t)
         img = t / "system.img"
@@ -150,6 +163,10 @@ def main():
                 ("go103-look.sh", "/system/bin/go103-look.sh", "0755", "system_file"),
                 ("vndk.rc", f"{INIT}/vndk.rc", "0644", "system_file"), ("go103.rc", f"{INIT}/go103.rc", "0644", "system_file")):
             put[path] = ((HERE / "files" / src).read_bytes(), mode, lab)
+        if a.install:
+            d, m, l = put[f"{INIT}/go103.rc"]
+            put[f"{INIT}/go103.rc"] = (d + SELFCHECK, m, l)
+            put["/system/bin/go103-selfcheck.sh"] = ((HERE / "files/go103-selfcheck.sh").read_bytes(), "0755", "system_file")
         put["/system/bin/go103-trialguard"] = (a.guard.read_bytes(), "0755", "system_file")
         put["/system/bin/epdbridge"] = (a.engine.read_bytes(), "0755", "system_file")
         put["/system/etc/epdbridge.device"] = (b"go103\n", "0644", "system_file")

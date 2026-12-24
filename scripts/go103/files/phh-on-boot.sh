@@ -23,6 +23,7 @@ if [ ! -f /data/adbroot/enabled ]; then
     settings put system screen_off_timeout 1800000
     for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k 0; done   # each animation frame costs an e-paper refresh
     cmd uimode night no
+    locksettings set-disabled true   # Android puts an untouched lock screen back to sleep after 4 to 10 s
     # Android's own black, white and grey colours: tinted greys are muddy on e-paper
     settings put secure theme_customization_overlay_packages '{"android.theme.customization.system_palette":"FFFFFF","android.theme.customization.accent_color":"FFFFFF","android.theme.customization.color_source":"preset","android.theme.customization.theme_style":"MONOCHROMATIC"}'
     settings put secure accessibility_text_cursor_blink_interval_ms 2147483647   # a blinking cursor is a refresh every half second
