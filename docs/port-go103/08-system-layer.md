@@ -108,3 +108,5 @@ Build **go103-install-20261224-222926** (both Quick Panel fixes, epdsettings 30 
 The owner on the panel: "much better"; their two logged swipes were both taken at 0 px and opened it, which confirms the cause of the lost ones.
 One swipe in five after that update was drawn without the DU step: the launcher reported itself in front once more in between, and the step gave up. Now it waits that out. Built and
 passes the engine tests, **not yet run on the tablet**; for the next build (`out/epdbridge`).
+
+Power off in our menu works, and the tablet starts again after it (the owner). Work stops here for now: [09](09-wrap-up.md).

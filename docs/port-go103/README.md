@@ -46,6 +46,7 @@ Go 10.3 **Gen 2 and Lumi** are different hardware and are out of scope.
 6. [Installer, updates, release](06-installer-updates-release.md)
 7. [Review log: gaps found and what changed](07-review-log.md)
 8. [System layer: what is left, in order](08-system-layer.md) (**the current work list**)
+9. [Wrap-up: what was done, what is open](09-wrap-up.md) (**start here**)
 
 Two later reviews of the whole set (Fable, then Astra) are applied; the text after Astra's review has not been reviewed again.
 
