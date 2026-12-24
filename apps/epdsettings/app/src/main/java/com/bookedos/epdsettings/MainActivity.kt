@@ -211,7 +211,7 @@ private val PAGES = mapOf(
     "scroll" to "Scrolling", "sleep" to "Sleep & wake", "pictures" to "Pictures", "sleeppic" to "Sleep picture", "pen" to "Pen", "pen_details" to "Pen details",
     "more" to "More settings", "dev" to "Developer tools")
 private val PARENT = mapOf("styles" to "appearance", "calibration" to "appearance", "cleanup" to "refresh", "timing" to "buttons",
-    "pen_details" to "pen", "dev" to "more")
+    "pen_details" to "pen", "dev" to if (go103Device) "pen_details" else "more")   // the Go 10.3 has no More settings
 /** Pages whose settings are the same for every app: they always edit the device. */
 private val DEVICE_PAGES = setOf("cleanup", "timing", "sleep", "pictures", "sleeppic", "pen", "pen_details", "more")
 
@@ -234,7 +234,7 @@ fun SettingsScreen(activity: ComponentActivity, launchIntent: Intent?) {
     }
     var apps by remember { mutableStateOf(emptyList<InstalledApp>()) }
     LaunchedEffect(Unit) { apps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { launchableApps(activity) } }
-    var page by remember { mutableStateOf(if (launchIntent?.getStringExtra("section") == "buttons") "buttons" else null) }
+    var page by remember { mutableStateOf(if (launchIntent?.getStringExtra("section") == "buttons" && !go103Device) "buttons" else null) }
     var penStats by remember { mutableStateOf(emptyMap<String, String>()) }
     var engineLog by remember { mutableStateOf(emptyList<String>()) }
     var engineProfiles by remember { mutableStateOf(emptyList<String>()) }

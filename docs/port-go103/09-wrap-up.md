@@ -7,8 +7,8 @@ Go 10.3 Gen 2 and Lumi are different hardware. The name BookedOS is not free for
 ## What was done
 
 - **System:** a LineageOS 24 (Android 17) base that runs on this older processor, with BOOX's own kernel, drivers and calibration kept as they were.
-- **Installer** (`scripts/go103/install.py`): writes only its own ranges, reads everything back, and updates without erasing data. A start that is not confirmed three times in a row
-  sends the tablet to recovery mode. `scripts/go103/test/install_sim.py` tries it on images first.
+- **Installer** (`scripts/go103/install.py`): writes only its own ranges, reads everything back, and updates without erasing data. A third start in a row that
+  does not confirm itself, or one that takes over 10 minutes, puts the tablet into EDL, a black screen that only a computer with the loader can use. `scripts/go103/test/install_sim.py` tries it on images first.
 - **Display engine** (`tools/epdbridge`): a Go 10.3 profile for the 2480x1860 landscape panel, its waveforms and timing, sleep picture and wake.
 - **Pen and touch:** pressure, eraser and the fast wet line in Notes.
 - **Apps:** Notes, Reader, Feeds, Keyboard, Settings, Clock, Calculator, Files, Weather and Blocker, with layouts for the larger screen.

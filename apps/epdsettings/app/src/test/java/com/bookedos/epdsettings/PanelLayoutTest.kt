@@ -120,9 +120,21 @@ class PanelLayoutTest {
         assertEquals("the Go 7 as it was", "OPEN_SHADE", stripSwipe(false, false, 600)); assertEquals("OPEN_PANEL", stripSwipe(false, true, 600))
     }
 
+    @Test fun aKeyboardIsNotTheAppInFront() {
+        assertTrue(imeWindow("com.bookedos.keyboard", "android.inputmethodservice.SoftInputWindow")); assertTrue(imeWindow("com.android.inputmethod.latin", "x"))
+        assertFalse("its own settings page", imeWindow("com.bookedos.keyboard", "com.bookedos.keyboard.SettingsActivity")); assertFalse(imeWindow("com.bookedos.reader", "x"))
+    }
+
+    @Test fun aPanoramaIsReadSmall() {
+        assertEquals("a photo as before", 3307 to 2480, UserPictures.coverSize(4000, 3000, 1860, 2480))
+        val (w, h) = UserPictures.coverSize(12000, 800, 1860, 2480); assertTrue("$w x $h", w.toLong() * h <= 24_000_000L && h > 1000)
+    }
+
     @Test fun aTouchAndroidTookFromTheStrip() {
         assertTrue("before the strip saw it move", takenSwipe(true, 0f, 1.86f)); assertTrue(takenSwipe(true, 50f, 1.86f))
         assertFalse("upwards", takenSwipe(true, -10f, 1.86f))
+        assertFalse("to the side", takenSwipe(true, 0f, 1.86f, across = 200f)); assertFalse("resting", takenSwipe(true, 0f, 1.86f, heldMs = 900)); assertFalse("the pen", takenSwipe(true, 0f, 1.86f, finger = false))
+        assertTrue("slanted", takenSwipe(true, 60f, 1.86f, across = -55f, heldMs = 212))
         assertFalse("the Go 7 as it was", takenSwipe(false, 5f, 1.86f)); assertTrue(takenSwipe(false, 12f, 1.86f))
     }
 

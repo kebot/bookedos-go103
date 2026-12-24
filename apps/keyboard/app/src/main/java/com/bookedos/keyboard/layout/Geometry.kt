@@ -31,7 +31,7 @@ object Geometry {
         val stripH = if (strip) px(stripDp(landscape)).roundToInt() else 0
         val pitch = px(rowPitchDp(landscape, heightScale))
         val gapV = px(Tokens.KEY_GAP_V); val gapH = px(Tokens.KEY_GAP_H); val side = px(Tokens.SIDE_PAD)
-        val board = if (widthPx / density > Tokens.WIDE_FROM) px(Tokens.WIDE_BOARD).roundToInt() else widthPx
+        val board = if (widthPx > Tokens.WIDE_FROM_PX) px(Tokens.WIDE_BOARD).roundToInt().coerceAtMost(widthPx) else widthPx
         val left = ((widthPx - board) / 2).toFloat(); val right = left + board   // blank paper beside a board narrower than the panel
         val unit = (board - 2 * side) / 10f
         val placed = mutableListOf<PlacedKey>()

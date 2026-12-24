@@ -35,7 +35,12 @@ fun stripSwipe(go103: Boolean, right: Boolean, sincePanelMs: Long): String? = wh
  * Android took a touch away from the strip: was it a swipe down? The Go 10.3: yes, unless the finger went up. Its status bar takes a finger's
  * swipe before the strip has seen it move (2026-12-24: 17 of the owner's 24 swipes were lost). Elsewhere: once it has moved 6 dp.
  */
-fun takenSwipe(go103: Boolean, down: Float, density: Float): Boolean = down > (if (go103) -2f else 6f) * density
+fun takenSwipe(go103: Boolean, down: Float, density: Float, across: Float = 0f, heldMs: Long = 0, finger: Boolean = true): Boolean =
+    if (!go103) down > 6f * density
+    else finger && heldMs < 600 && down > -2f * density && kotlin.math.abs(across) <= maxOf(down, 24f * density)   // not a resting hand, not a swipe to the side
+
+/** A keyboard's window, by the display service's own rule: it is never the app in front. */
+fun imeWindow(pkg: String, cls: String): Boolean = ("inputmethod" in pkg || ".ime" in pkg || "keyboard" in pkg) && "Activity" !in cls
 
 /** Android's notifications came up on the Go 10.3: is the Quick Panel to take their place? Over the home screen, not asked for with Alerts, not at a wake. */
 fun replaceShade(overHome: Boolean, sinceAlertsMs: Long, sinceScreenMs: Long): Boolean = overHome && sinceAlertsMs > 3000 && sinceScreenMs > 2000

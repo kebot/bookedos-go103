@@ -22,7 +22,7 @@ class TileHoldActivity : Activity() {
         val tile = intent.getParcelableExtra<ComponentName>(Intent.EXTRA_COMPONENT_NAME)?.className.orEmpty()
         val lightTile = tile.endsWith(".ModeTile") || tile.endsWith(".WarmTile") || tile.endsWith(".BrightTile")
         when {
-            !lightTile -> startActivity(TileIntents.openApp(this))
+            !lightTile || go103Device -> startActivity(TileIntents.openApp(this))
             fg.isEmpty() || fg == packageName || fg == "com.android.systemui" ->
                 Toast.makeText(applicationContext, "Open an app first", Toast.LENGTH_SHORT).show()
             else -> {

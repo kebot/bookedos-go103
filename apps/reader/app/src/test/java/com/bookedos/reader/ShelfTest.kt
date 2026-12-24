@@ -231,7 +231,7 @@ class ShelfTest {
     }
 
     @Test fun coversToARowFollowTheWidth() {
-        for ((dp, n) in listOf(438 to 3, 595 to 3, 791 to 3, 992 to 5, 1323 to 6))
-            org.junit.Assert.assertEquals("$dp dp", n, com.bookedos.reader.ui.LibraryActivity.gridColumns(dp))
+        for ((dp, px, n) in listOf(Triple(438, 824, 3), Triple(595, 1264, 3), Triple(791, 1680, 3), Triple(930, 1680, 3), Triple(992, 1860, 5), Triple(875, 1860, 4), Triple(1323, 2480, 6)))
+            org.junit.Assert.assertEquals("$dp dp", n, com.bookedos.reader.ui.LibraryActivity.gridColumns(dp, px))
     }
 }
