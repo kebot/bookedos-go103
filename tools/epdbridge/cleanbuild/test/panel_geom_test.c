@@ -113,5 +113,6 @@ int main(void) {
         static const char *const w[] = { EVENT_WORDS }; for (size_t i = 0; i < sizeof w / sizeof *w; i++) { int known = 0; for (size_t j = 0; j < sizeof e / sizeof *e; j++) { size_t l = strcspn(e[j].ev, " "); known |= l && strlen(w[i]) == l && !strncmp(w[i], e[j].ev, l); } if (!known) printf("event word without a place: %s\n", w[i]); T(known); }
 #endif
     }
+    { char o[64]; T(a11y_others("a.b/.C$D:e/f.G", 1, o, sizeof o) && !strcmp(o, ":a.b/.C\\$D:e/f.G")); T(!a11y_others("a.b/.C", 0, o, sizeof o)); T(!a11y_others("a;b", 1, o, sizeof o)); T(!a11y_others("a'b", 1, o, sizeof o)); T(!a11y_others("a.b/.Cccccccccccccccccccccccccccccccccc", 1, o, sizeof o)); }
     printf("panel_geom: %d cases, %d failed\n", n, bad); return bad != 0;
 }

@@ -66,6 +66,14 @@ static int shell_is_query(const char *cmd) {
     if (p && strchr(p + 1, '|')) return 0;
     return !strncmp(cmd, "/system/bin/getprop ", 20) || !strncmp(cmd, "/system/bin/settings get ", 25);
 }
+/* the owner's other accessibility services as ":a:b" for a command inside sh -c '...': a nested class has a $ in its name. 0: not
+   the whole list, or a character that does not belong there; nothing may be written then. */
+static int a11y_others(const char *acc, int whole, char *out, size_t n) {
+    size_t o = 0; out[0] = 0;
+    if (!whole || !acc[0] || acc[strspn(acc, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/:$-")] || n < 2 * strlen(acc) + 2) return 0;
+    for (out[o++] = ':'; *acc; acc++) { if (*acc == '$') out[o++] = '\\'; out[o++] = *acc; }
+    out[o] = 0; return 1;
+}
 /* Go 10.3 under --panel-only (docs/port-go103/08): what an E-Ink Settings event may do. Android keeps the power key, the cover,
    the lock screen, the screen timeout and the charger there, so the Go 7's own sleep, wake and lock paths must never start:
    their last steps are held commands and the panel would stay frozen. 0 nothing, 1 as elsewhere with commands still held,
