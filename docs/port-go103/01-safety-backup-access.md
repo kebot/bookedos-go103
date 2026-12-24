@@ -1,0 +1,102 @@
+# 01 Safety, backup and access
+
+Reviewed 2026-12-24; what the review changed is in [07](07-review-log.md).
+
+Goal: be able to return the tablet to stock before the first risky write.
+
+**What a restore gives back: stock firmware on an EMPTY tablet.** Notes, books, logins and settings come back only from the S1 export.
+`docs/RECOVERY.md` promises more for the Go 7; that promise does not apply here.
+
+## Facts
+- Slot `_a`, unlocked, `orange`, verity `enforcing`, `ro.debuggable=0` [M].
+- `ro.product.ab_ota_partitions` lists only `system, system_ext, product, vbmeta_system` [M]. The sibling's full package also carries `boot`, `vendor`, `abl`, `xbl` [F], so a stock update may change the bootloader. Never count on one as a repair.
+- `product_a-cow` remains in `super` metadata [M]. It does not by itself prove an unfinished merge. If a merge is pending, part of its data may sit in `/data`, and a backup without `/data` would be incomplete [?].
+- `/data` uses hardware-wrapped keys with the key directory in `/metadata` [M]: the two must always be reset together.
+- On the sibling, `fastboot boot` is rejected and recovery adb is `unauthorized` [F].
+- Loader `sm6225.bin` is reported to work on Go103 [W]. The fork pins SHA-256 `f7799eb9…f30bba`, qualified on **eMMC**, not UFS [F]. Its erase was refused; writes worked.
+- Onyx says 4.2 cannot be downgraded [F]. This tablet is on 4.2 [M].
+- Panel controller firmware is in no OTA partition; `persist` is a candidate for its home [F, ?].
+
+## Write rule: default deny
+Only these may ever be written, by name, LUN and range: `boot_a`, `boot_b` (S9 only), `super`, `vbmeta_a`, `vbmeta_system_a`, `metadata`,
+`misc`, `userdata`. **Our tools never write anything else on any LUN**, including names first seen in S5. That covers `xbl`, `abl`, `tz`,
+`hyp`, `keymaster`, `devinfo`, `persist`, `modem*`, `fsg`, `fsc`, `frp`, `ssd`, `keystore`, `tee`, `onyxconfig`, `dsp`, `bluetooth`, `aop`, `splash`
+and all GPTs. Never change the active slot, bootable LUN or UFS provisioning. Never write sysfs `ebc/erase`, `ebc/force_update_fw`,
+`sepdc/debug/reset_test`; never read `panel_init/clean/last`.
+
+## Tasks
+| ID | Do | Done when |
+|---|---|---|
+| S0 | Turn off BOOX automatic updates; record build | No stock update until the project ends |
+| S1 | Export user files over adb; BOOX notes as PDF **and** native backup; app list marked synced / exported / will be lost; move 2FA | Per-file hashes match, one copy off this Mac; one native note backup **restored and opened**; repeated right before the P3 wipe |
+| S2 | Get exact stock firmware for `2026-05-19_22-31_4.2-rel_0519_c76f35ce8`; decrypt, extract | Partition list and hashes recorded; waveform and `.idc` files extracted |
+| S3 | Get loader; compare with the fork's pin and bkerler/Loaders issue 97 | Provenance written down; mismatch explained, or stop |
+| S4 | `edl` in a pinned virtualenv, `--memory=ufs`. Do **not** use `scripts/gsi/*.py` or the Go 7 installer here (`gsikit.py:301` forces eMMC) | Starts cleanly |
+| S5 | Battery ≥ 60 %; `adb reboot edl`; identify; `printgpt` on every LUN; decode A/B flags | HWID `001b80e1…`; PKHASH recorded and compared with `d40eee56…`; UFS with 4096-byte sectors; all GPT checksums valid; table name → LUN, start, length; duplicate names listed |
+| **S5b** | **Reach EDL without Android**: powered off or held in reset, EDL cable (docs/INSTALL.md, "Use the EDL cable"); else find the test point and how to open the case. Prove the exit too. Note whether fastboot is reachable without Android | 9008 reached twice without adb, stock boots after each. **Until then S9 and C6 are forbidden**; the trial (C5) is allowed |
+| S6 | Read every partition except `userdata` twice **in one session** | See checks below |
+| S7 | Offline: `misc`, `/metadata/ota`, LP tables in all slots, with `devstate.py` rules | No boot command; merge state `none`; empty snapshots; every `*-cow` extent listed. Anything unrecognised counts as **not finished** |
+| S8 | If pending: boot stock normally, repeat S6-S7 | Clear within two boots, else stop. Backups from a pending state are labelled "not restorable" |
+| **S9** | **G1 write test** (below) | All five parts pass |
+| S10 | **Not planned** (root on stock); replaced by C5 | - |
+| S11 | Waveform, `.idc`, vendor configs, policy from S2/S6 images; `/metadata/ota` from the S6 image; cold-boot log from the trial | Fixture folder |
+| S12 | Restore dry run against the backup files, with battery and time estimate for the wipe | Before P3 |
+
+**S6 checks:** sizes equal GPT sizes; `boot_a`, `dtbo_a`, `vbmeta_a`, `vbmeta_system_a` and `vendor_a` match S2; `super` parses; `metadata` opens; `persist`,
+`modemst1/2`, `fsg`, `onyxconfig` are not blank; both GPT copies of each LUN saved; manifest has LUN, sector, size, length, hash, loader hash.
+Copies encrypted, re-hashed, one off this Mac. RPMB is **not** backed up. (Two equal reads alone would also pass with a wrong LUN.)
+
+**S9 write test:**
+1. Write `boot_b` with a random pattern in one aligned block of unused tail. New EDL session; read all; the hash must have **changed to the expected value**.
+2. Write the original back; new session; original hash.
+3. Repeat with a 16 MiB block on the LUN that holds `super`, in space no LP slot uses.
+4. Re-read neighbours and all GPTs: unchanged.
+5. Stock boots.
+
+(Writing back the same bytes proves nothing: a loader that ignores writes would pass.)
+
+## Route without an EDL cable (owner's wish, 2026-12-24; corrected after the Fable and Astra reviews)
+Main road: run Android 17 as a **DSU trial** beside stock. No raw write to the tablet is needed for it. In one-shot mode stock marks the trial
+"disabled" before starting it, so the next restart returns to stock (AOSP 11 `libgsi.cpp`, `CanBootIntoGsi`; Onyx's copy unchecked [?]).
+
+**Fastboot is not a way back.** Untouched `boot_a` keeps it present, not reachable: it needs adb or a key, and this tablet has only a power key. The
+upstream Qualcomm bootloader has no command for EDL, and builds without the update commands cannot flash. This repo records a Go 7 stranded there
+(`tools/gsi/guard_first.py:5-9`). `reboot edl` from a running system does work, so our own system must send itself to EDL when unhealthy.
+
+**Order:** C0 → S1 export and check → S0 → S2-S4 → C4a → stock baselines (C4c) → small trial build → C5 system and adb → C5 display and pen → G2 →
+S5b → C4b → G1 → C6. Apps beyond Notes and installer work wait until C5 has worked.
+
+| ID | Do | Done when |
+|---|---|---|
+| **C0** | **First of all**, read-only: `pm path com.android.dynsystem`, `/system/bin/gsid`, free space (`/data` needs ≥ 40 % free), shell permission `INSTALL_DYNAMIC_SYSTEM`, `msm_poweroff` `download_mode` | DSU present or absent. Absent: this route ends before C5; ask the owner |
+| C1 | All work that needs no tablet: engine, pen, trial image (I5b, I6, I7, I8, I13), guard (N12), simulator | Ready to test |
+| C2 | Look at fastboot. Allowed only: `getvar all`, `flashing get_unlock_ability`, `oem device-info`, `oem edl`, `reboot`. Forbidden: `flash`, `erase`, `set_active`, `flashing lock`, `reboot fastboot` | Verbs recorded. **Does not satisfy S5b** |
+| C3 | Can fastboot or EDL be reached by buttons from power off? Expected: no | Written down |
+| C4a | S5-S8, reading only. Prove leaving EDL twice, by `edl reset` and by power hold, and re-attaching after unplugging USB. `metadata` backup must predate the trial | Checked backup; no raw write made |
+| C4c | On stock, before any wipe: film the pen, photograph ghosting, measure battery (W6) and note real suspend; list which BOOX notes can be opened **editable** in BookedOS Notes and which only as PDF | Written numbers; list agreed with the owner |
+| C5 | One-shot trial. Check no trial exists already; space for the packed image, the unpacked system, trial user data **and** 40 % still free. Set the feature flag, start through `VerificationActivity` with explicit sizes, wait for READY, restart with `ACTION_REBOOT_TO_DYN_SYSTEM`. Later starts re-arm the same trial; reinstalling deletes its data. First start: engine off, check adb, root, logs, and that `/data` and its key folder are the trial's own (`mount`, dm devices); **stop if not**. Then engine test modes (E8), then guard tests (N12), one per start. After **each** trial read `misc` and compare `super` metadata, `boot_a`, both vbmeta, `frp`, `persist` with S6 | G2 passes; stock unlocks; S1 per-file hashes equal; `ro.gsid.image_running` unset; differences explained |
+| C5b | **Stay one-shot; no permanent trial.** After one good start AOSP writes `ok` and stops counting failures (`libgsi.cpp`), so a later failure could loop for ever | Stock remains the daily system |
+| C4b | S9 write test. Needs S5b first. Prove from GPT, image, AVB and every LP slot that the test ranges are unused; if none is, stop | S9 passes |
+| C6 | Real install, stock `boot_a`, trial discarded first (N5). **Needs S5b (cable or test point), S9 and C5.** A good trial does not replace a way back | G3 |
+
+**C0 result, 2026-12-24 [M]:** the trial installer and its `VerificationActivity` are present, shell holds `INSTALL_DYNAMIC_SYSTEM`, `/data` has 36 of 51 GB
+free, no trial is running, `download_mode` is 0. `/system/bin/gsid` answers "permission denied", so it seems to exist. Whether a trial
+really starts is still unknown.
+
+**Why C6 waits for a cable or test point:** a bad partition table in `super`, a first-stage mount failure, a refused vbmeta or an interrupted write all fail
+before our guard runs. The owner may still accept that risk, but only as a separate, explicit decision; it is not part of the plan.
+
+## Recovery ladder
+1. Reboot; then a long power hold.
+2. Bootloader, only to look; it is probably not a way to EDL (C2). **Do not switch slots:** the flags live in the GPT and `_b` has no complete system.
+3. EDL (S5 or S5b), reading first: device, GPTs, slot flags, hashes. **GPT differs or `_a` marked unbootable: stop.** GPT repair is not in this plan.
+4. Write only what differs. For a stock restore: `super`, `vbmeta_a`, `vbmeta_system_a`, `misc`, `boot_a`, plus a **fresh** `metadata` image and the
+   `userdata` wipe as a pair (N7). Never old `metadata` with wiped `userdata`. Read back everything before restarting. Recovery's factory reset is not
+   a substitute.
+
+## Rules
+- Every write needs the owner's explicit yes for that write. One change per boot, except one planned install session (N6); log before and after hashes.
+- Before each write session compare live build, `boot_a`, `vbmeta_a`, `super` with the backup; unexpected difference → back to S6.
+- Never write stock images older than the build now on the tablet.
+- Every command names its LUN. LP metadata counts 512-byte units although the disk uses 4096.
+- Never start a write below 50 % battery.
