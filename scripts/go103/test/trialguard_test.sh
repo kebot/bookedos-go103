@@ -14,4 +14,7 @@ fresh bad; mkdir "$TG_ROOT/$M"; echo b1 > "$TG_ROOT/$M/build"; echo 'x99' > "$TG
 fresh late; "$T/g" start; echo hello > "$TG_ROOT/dev/kmsg"; TG_LIMIT=1 "$T/g" watch; ok "no confirm: EDL through init" '[ "$(cat $TG_ROOT/edl)" = init ]'; ok "kernel log saved" 'grep -q hello $TG_ROOT/$M/kmsg.txt'
 fresh good; "$T/g" start; (sleep 0.7; "$T/g" confirm >/dev/null) & TG_LIMIT=2 "$T/g" watch; wait; ok "confirmed in time: no EDL, watch ends" '[ ! -e "$TG_ROOT/edl" ] && grep -q confirmed $TG_ROOT/$M/log'
 fresh big; "$T/g" start; head -c 2000000 /dev/zero > "$TG_ROOT/dev/kmsg"; TG_LIMIT=1 "$T/g" watch; ok "log is capped" '[ $(stat -f %z "$TG_ROOT/$M/kmsg.txt" 2>/dev/null || stat -c %s "$TG_ROOT/$M/kmsg.txt") -le 786432 ]'; ok "limit still works with a full log" '[ -e "$TG_ROOT/edl" ]'
+fresh charge; touch "$TG_ROOT/charging"; for i in 1 2 3 4; do "$T/g" start; done; ok "charging while off is not a start" '[ ! -e "$TG_ROOT/edl" ] && [ ! -e "$TG_ROOT/$M/starts" ]'
+TG_LIMIT=1 "$T/g" watch & w=$!; sleep 3; ok "charging longer than the limit: no EDL" '[ ! -e "$TG_ROOT/edl" ] && kill -0 $w'
+rm "$TG_ROOT/charging"; wait $w; ok "going on from charging: counted and watched" '[ "$(cat $TG_ROOT/edl)" = init ] && [ "$(cat $TG_ROOT/$M/starts)" = 1 ]'
 exit $f

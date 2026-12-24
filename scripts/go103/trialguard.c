@@ -106,6 +106,18 @@ static void to_edl(const char *why, int through_init) {
 #endif
 }
 
+/* Off and on the charger, the bootloader starts init with the charging picture only: nothing would ever confirm that start */
+static int charging(void) {
+#ifdef HOSTTEST
+    char p[300]; snprintf(p, sizeof p, "%s/charging", root_());
+    return !access(p, F_OK);
+#else
+    char v[PROP_VALUE_MAX] = "", w[PROP_VALUE_MAX] = "", go[PROP_VALUE_MAX] = "";
+    __system_property_get("ro.bootmode", v); __system_property_get("ro.boot.mode", w); __system_property_get("sys.boot_from_charger_mode", go);
+    return (!strcmp(v, "charger") || !strcmp(w, "charger")) && strcmp(go, "1");
+#endif
+}
+
 static int start(void) {
     char build[128], seen[128], buf[64], p[300];
     snprintf(p, sizeof p, "%s/metadata", root_());
@@ -140,6 +152,10 @@ static int start(void) {
 
 static int watch(void) {
     int limit = secs("TG_LIMIT", 600);
+    if (charging()) {                        /* it can go on to a whole start without a restart: that one is counted and watched */
+        while (charging()) poll(NULL, 0, 1000);
+        start();
+    }
     char kpath[300];
     snprintf(kpath, sizeof kpath, "%s/dev/kmsg", root_());
     signal(SIGPIPE, SIG_IGN);
@@ -192,7 +208,7 @@ int main(int argc, char **argv) {
     snprintf(dir, sizeof dir, "%s/metadata/go103", root_());
     snprintf(okfile, sizeof okfile, "%s/dev/.go103-confirmed", root_());
     const char *c = argc > 1 ? argv[1] : "";
-    if (!strcmp(c, "start")) { alarm(10); return start(); }     /* never hold up init */
+    if (!strcmp(c, "start")) { alarm(10); return charging() ? 0 : start(); }     /* never hold up init */
     if (!strcmp(c, "watch")) return watch();
     if (!strcmp(c, "confirm")) return confirm();
     if (!strcmp(c, "mark") && argc > 2) { alarm(5); mark(argv[2]); return 0; }

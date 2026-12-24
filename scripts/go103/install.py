@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Install the Go 10.3 system permanently, or put stock back (docs/port-go103/06, N5-N10).
 
+    install.py edl      check the battery over adb (50 % or more) and restart the tablet into EDL; nothing below writes without it
     install.py build    make every range to write, offline, from the backup and the system image
     install.py check    write them into a COPY of the backup and check the result, both ways (install, then restore)
     install.py install --yes-erase-this-tablet      write to the tablet (in EDL), read back, restart
@@ -22,6 +23,7 @@ import lpmeta as lp
 F = Path(os.environ.get("GO103_FILES", Path.home() / "codes/go103-files"))
 OUT, B0, B4 = F / "out/install", F / "backup/pass1/lun0_0_1116712.bin", F / "backup/pass1/lun4_0_258304.bin"
 IMG = F / "out/system-install.img"
+LEVEL, HALF, CHARGED = F / "out/patch-level", F / "out/unfinished", F / "out/battery-checked"   # what the tablet ran; a write that did not end; `edl`'s note
 E2 = Path("/opt/homebrew/opt/e2fsprogs/sbin")
 S, MB = 4096, 1 << 20
 SUPER, METADATA, USERDATA, VBMETA, MISC = 8712, 1106472, 1116712, 90294, 8200      # first sectors (4096 bytes); super..userdata on LUN 0, vbmeta_a on LUN 4
@@ -262,6 +264,23 @@ def marked(sector):
     return b"boot-fastboot".ljust(32, b"\0") + b"\0" * 32 + b"recovery\n--fastboot\n".ljust(768, b"\0") + sector[832:]
 
 
+def interrupted(misc):
+    """our marker, as we wrote it or as recovery writes it back when it has read it (command boot-recovery, its own status)"""
+    return misc[:32].rstrip(b"\0") in (b"boot-fastboot", b"boot-recovery") and misc[64:832] == marked(misc)[64:832]
+
+
+def to_edl():
+    r = subprocess.run(["adb", "shell", "dumpsys battery"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    level = [int(l.split(":")[1]) for l in r.stdout.splitlines() if l.strip().startswith("level:")]
+    if r.returncode or len(level) != 1:
+        die("cannot read the battery over adb")
+    if level[0] < 50:
+        die(f"battery at {level[0]} %: charge to 50 % first")
+    CHARGED.write_text(f"{level[0]}\n")
+    run("adb", "reboot", "edl")
+    print(f"battery {level[0]} %, restarting into EDL")
+
+
 def put(name, lun, sector, sectors, f, want, x):
     """write until it reads back right, at most twice; a range that is right already is left alone"""
     for go in range(3):
@@ -298,7 +317,7 @@ def updatable(img, m):
     h = sha(img)
     if side.read_text().split()[0] != h or img.stat().st_size != size:
         die("the image is damaged or not of the installed size")
-    level, ran = prop(img, "ro.build.version.security_patch"), (F / "out/patch-level").read_text().strip()
+    level, ran = prop(img, "ro.build.version.security_patch"), LEVEL.read_text().strip()
     if level < ran:
         die(f"security patch {level} is older than {ran}: the tablet's data could become unreadable")
     return img, h, level
@@ -308,6 +327,10 @@ def write(side, update=None):
     m = manifest()
     if update:
         img, want, level = updatable(update, m)
+        if HALF.is_file() and HALF.read_text().strip() != "update":
+            die(f"the last {HALF.read_text().strip()} did not end: run it again, an update cannot finish it; nothing written")
+    elif side == "new":
+        level = prop(OUT / "new/system", "ro.build.version.security_patch")
     with tempfile.TemporaryDirectory(dir=F / "out") as t:
         t = Path(t); x = t / "r"
         print("checking that this is the backed-up tablet (reading only)")
@@ -329,8 +352,12 @@ def write(side, update=None):
                     die(f"{r['name']} is not the installed one: this tablet cannot be updated; nothing written")
         misc = read(0, MISC, 1, x).read_bytes()
         clean = b"\0" * 832 + misc[832:]
-        if misc not in (clean, marked(clean)):
+        if misc != clean and not interrupted(misc):
             die("misc holds an unknown message; nothing written")
+        # an interrupted write goes on whatever the battery says: half a system is worse
+        if misc == clean and not HALF.is_file() and not (CHARGED.is_file() and time.time() - CHARGED.stat().st_mtime < 1800):
+            die("the battery was not checked in the last half hour: enter EDL with `install.py edl`; nothing written")
+        HALF.write_text("update\n" if update else "install\n" if side == "new" else "restore\n")
         (t / "clean").write_bytes(clean); (t / "marked").write_bytes(marked(clean))
         put("marker", 0, MISC, 1, t / "marked", sha(t / "marked"), x)
         for r in [r for r in m["ranges"] if not update or r["name"] == "system"]:
@@ -338,11 +365,14 @@ def write(side, update=None):
         for lun, b in ((0, B0), (4, B4)):
             if sha(read(lun, 0, 6, x)) != sha(b, 0, 6 * S):
                 die("a partition table changed. The tablet stays in EDL")
-        if update:
-            (F / "out/patch-level").write_text(level + "\n")
+        if side == "new":
+            LEVEL.write_text(level + "\n")
         put("marker removed", 0, MISC, 1, t / "clean", sha(t / "clean"), x)
-    edl("reset")
-    print("ALL WRITTEN AND VERIFIED, restarting")
+        HALF.unlink(); CHARGED.unlink(missing_ok=True)
+    if edl("reset").returncode:
+        print("ALL WRITTEN AND VERIFIED, but the restart failed: hold the power button until the tablet starts")
+    else:
+        print("ALL WRITTEN AND VERIFIED, restarting")
 
 
 if __name__ == "__main__":
@@ -351,6 +381,8 @@ if __name__ == "__main__":
         build()
     elif a == ["check"]:
         check()
+    elif a == ["edl"]:
+        to_edl()
     elif len(a) == 2 and a[0] in ("install", "restore") and a[1] == "--yes-erase-this-tablet":
         write("new" if a[0] == "install" else "old")
     elif len(a) == 3 and a[0] == "update" and a[2] == "--yes-replace-the-system":

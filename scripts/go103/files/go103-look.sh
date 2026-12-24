@@ -36,11 +36,11 @@ com.android.launcher3 icbg themed_icon_background_color ffffff
 L
 }
 if [ "$1" = off ]; then cmd overlay disable --user 0 com.bookedos.overlay.settings 2>/dev/null; colours | while read -r t n c v; do cmd overlay disable --user 0 $PRE$n </dev/null; done; cmd overlay disable --user 0 com.bookedos.overlay.launcher 2>/dev/null; exit 0; fi
-colours | while read -r t n c v; do
-    { cmd overlay fabricate --target $t --name bk_$n $t:color/$c 0x1c 0xff$v && cmd overlay enable --user 0 $PRE$n; } </dev/null || log -t go103 "look: $n not set"
-done
+set_=$(colours | while read -r t n c v; do
+    { cmd overlay fabricate --target $t --name bk_$n $t:color/$c 0x1c 0xff$v && cmd overlay enable --user 0 $PRE$n; } </dev/null >/dev/null && echo $n || log -t go103 "look: $n not set"
+done)
 cmd overlay enable --user 0 com.bookedos.overlay.settings 2>/dev/null </dev/null
-[ "$1" = colours ] && exit 0
+[ "$1" = colours ] && { [ -n "$set_" ]; exit; }     # none set: the overlay service was not there, go103-steps.sh tries again
 # the launcher's own settings: icon shape, one-colour icons (its app list has a switch that only its file holds)
 A=content://com.android.launcher3.grid_control; F=/data/data/com.android.launcher3/shared_prefs/com.android.launcher3.prefs.xml
 content update --uri $A/shape --bind shape_key:s:rounded_rect
@@ -52,5 +52,5 @@ if cmd overlay enable --user 0 com.bookedos.overlay.launcher 2>/dev/null && [ "$
     content update --uri $A/shape --bind shape_key:s:rounded_rect; content update --uri $A/icon_themed --bind boolean_value:b:true; sleep 2
 fi
 am force-stop com.android.launcher3
-[ -f $F ] && ! grep -q pref_allapps_themed_icons $F && sed -i 's#</map>#    <boolean name="pref_allapps_themed_icons" value="true" />\n</map>#' $F
+[ -f $F ] && ! grep -q pref_allapps_themed_icons $F && x=$(sed 's#</map>#    <boolean name="pref_allapps_themed_icons" value="true" />\n</map>#' $F) && [ -n "$x" ] && printf '%s\n' "$x" > $F     # into the same file: its owner and label stay
 exit 0

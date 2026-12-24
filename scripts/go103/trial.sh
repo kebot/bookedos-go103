@@ -38,7 +38,7 @@ again) yes_ "${2:-}"; stock; sh_ gsi_tool status 2>/dev/null | grep -q installed
 confirm) trial; [ "$(sh_ getprop sys.boot_completed)" = 1 ] || die "still starting"
   for _ in 1 2 3 4 5; do adb root >/dev/null 2>&1; sleep 2; adb wait-for-device; [ "$(sh_ id -u)" = 0 ] && break; done; [ "$(sh_ id -u)" = 0 ] || die "no root yet"
   # proof, not absence of a warning: /data's encrypted device must sit on userdata_gsi
-  below=$(sh_ 'dmctl table userdata' | grep -oE '[0-9]+:[0-9]+' | tail -1); own=$(sh_ 'cat /sys/class/block/$(basename $(dmctl getpath userdata_gsi))/dev')
+  below=$(sh_ 'dmctl table userdata' | grep -oE '[0-9]+:[0-9]+' | tail -1) || true; own=$(sh_ 'cat /sys/class/block/$(basename $(dmctl getpath userdata_gsi))/dev') || true
   echo "/data sits on $below, the trial's own data device is $own"; sh_ 'grep " /data " /proc/mounts; ls /metadata/vold/metadata_encryption/dsu'
   [ -n "$own" ] && [ "$below" = "$own" ] || die "cannot prove that /data is the trial's own: run '$0 back' now"
   sh_ /system/bin/go103-trialguard confirm;;

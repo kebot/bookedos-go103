@@ -10,7 +10,9 @@ adb root >/dev/null; sleep 2; adb wait-for-device
 trap 'adb unroot >/dev/null 2>&1 || true' EXIT
 N=data/data/com.bookedos.inknotes/files
 adb shell am force-stop com.bookedos.inknotes </dev/null     # nothing half written
-adb exec-out 'cd / && tar cf - --exclude="*/cache" --exclude="*/code_cache" data/data/com.bookedos.* data/user_de/0/com.bookedos.* data/media/0/Documents data/media/0/Download 2>/dev/null' > "$T/apps.tar"
+adb exec-out 'cd / && tar cf - --exclude="*/cache" --exclude="*/code_cache" data/data/com.bookedos.* data/user_de/0/com.bookedos.* data/media/0/Documents data/media/0/Download 2>/data/local/tmp/notes-tar.err' > "$T/apps.tar"
+adb shell 'cat /data/local/tmp/notes-tar.err; rm -f /data/local/tmp/notes-tar.err' </dev/null | tr -d '\r' > "$T/not-copied.txt"
+[ ! -s "$T/not-copied.txt" ] || { echo "the tablet could not read everything (not-copied.txt):"; head -5 "$T/not-copied.txt"; }
 tar xf "$T/apps.tar" -C "$T/x"
 adb shell "cd /$N && find . -type f -exec sha256sum {} +" </dev/null | tr -d '\r' | awk '{print $1}' > "$T/tablet.txt"
 (cd "$T/x/$N" && find . -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 shasum -a 256 | awk '{print $1}') > "$T/mac.txt"

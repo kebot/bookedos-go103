@@ -18,7 +18,7 @@ class Tablet:
         with open(self.lun[0], "r+b") as f:
             f.truncate(I.USERDATA * I.S + I.WIPE)
         self.poke(0, I.USERDATA, b"\x33" * I.WIPE)   # a used data partition
-        self.writes, self.reset, self.fault = [], 0, None
+        self.writes, self.reset, self.fault, self.charged = [], 0, None, True
 
     def at(self, lun, sector, n):
         return I.head_at(self.lun[lun], sector * I.S, n * I.S)
@@ -47,6 +47,10 @@ class Tablet:
 
 def go(t, side, update=None):
     I.edl = t
+    if t.charged:
+        I.CHARGED.write_text("80\n")
+    else:
+        I.CHARGED.unlink(missing_ok=True)
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
@@ -73,9 +77,13 @@ def main():
     IMG = sorted((I.F / "out/builds").glob("go103-install-*.img"))[0]
     with tempfile.TemporaryDirectory(dir=I.F / "out") as d:
         d = Path(d)
-        t = Tablet(d)
+        I.LEVEL, I.HALF, I.CHARGED = d / "level", d / "half", d / "charged"   # never the real tablet's notes
+        t = Tablet(d); t.charged = False
+        ok("battery was not checked" in go(t, "new") and not t.writes and not I.HALF.exists(), "battery not checked: nothing written")
+        t.charged = True
         ok(go(t, "new") == "done" and t.reset == 1 and good(t, "new"), "install writes every range and restarts once")
         ok(t.writes[0] == I.MISC and t.writes[-1] == I.MISC and not any(t.at(0, I.MISC, 1)), "marker first, taken away last")
+        ok(I.LEVEL.read_text().strip() == I.prop(I.OUT / "new/system", "ro.build.version.security_patch") and not I.HALF.exists(), "install notes the patch level")
         ok(set(t.writes) == {I.MISC} | {r["sector"] for r in m["ranges"]}, "nothing else is written")
         t.writes = []
         ok(go(t, "old") == "done" and good(t, "old"), "restore brings the stock bytes back")
@@ -86,8 +94,11 @@ def main():
         t = Tablet(d); t.fault = lambda s, k: 5 * I.MB if s == I.SUPER + I.MB // I.S else None
         r = go(t, "new")
         ok("does not read back" in r and t.reset == 0 and t.at(0, I.MISC, 1) == mark, "two torn writes: stop, no restart, marker stays")
-        t.fault = None
+        # the tablet restarted meanwhile: recovery has read the marker and written it back its own way; the battery cannot be read any more
+        t.poke(0, I.MISC, b"boot-recovery".ljust(32, b"\0") + b"okay".ljust(32, b"\0")); t.fault, t.charged = None, False
+        ok("did not end" in go(t, "new", IMG) and t.reset == 0, "an update does not finish a torn install")
         ok(go(t, "new") == "done" and good(t, "new") and not any(t.at(0, I.MISC, 1)), "a second run finishes what the first one left")
+        t.charged = True
         # an update: a tablet in use, its data and keys changed since the install, the system another build
         sysr = next(r for r in m["ranges"] if r["name"] == "system")
         used = {I.METADATA + 5: b"\x77" * I.S, I.USERDATA + 9: b"\x66" * I.S}
@@ -118,6 +129,8 @@ def main():
         ok("older than" in go(t, "new", IMG) and not t.writes, "an older security patch: refused")
         I.prop = real
         # a tablet that is not the backed-up one
+        t = Tablet(d); t.poke(0, I.MISC, b"boot-recovery".ljust(64, b"\0") + b"recovery\n--wipe_data\n")
+        ok("misc" in go(t, "new") and not t.writes, "another message for recovery: nothing written")
         for lun, sector, what in ((0, 2, "partition table"), (4, I.gpt(I.head(I.B4, 64 * I.S))["boot_a"][0], "boot_a"),
                                   (0, I.SUPER + m["vendor"][0][0] // I.S + 7, "vendor_a"), (0, I.MISC, "misc")):
             t = Tablet(d); t.poke(lun, sector, b"\x5a" * 64)
