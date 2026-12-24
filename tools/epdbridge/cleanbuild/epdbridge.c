@@ -5714,6 +5714,7 @@ static void wake_release(const char *why) {
 /* the cover's grace period: sleep once it has run out unopened */
 static void cover_decide(double t, int opened) {
     fprintf(stderr, "epdbridge: cover %s (hall burst: %s)\n", opened ? "opened" : "closed", hall_burst_desc);
+    if (IS_GO103 && panel_only) return;   /* Android has the sensor's keys (POWER closed, WAKEUP opened) and sleeps and wakes itself: a second sleep or wake from here fought it, and the panel waited 20 s for a lock page */
     if (!opened) {
         cover_closed_at = t;
         if (cfg_cover_close && !sleeping && !screen_off && sleep_stage == 0) {
@@ -6705,6 +6706,28 @@ static void go103_sleep_picture(void) {
     if (r == 0) { go103_sleep_pics++; sleep_shown = 1; ux0 = -1; gx0 = -1; a2_ghost = 0; }
     fprintf(stderr, "epdbridge: sleep picture %s (%.0f ms)\n", r == 0 ? "drawn" : strerror(errno), (now() - t0) * 1000); free(pic); free(save);
 }
+/* Go 10.3 (2026-12-24, the owner: "wake up goes to black screen"): Android's first frames after a wake are the black of its
+   dozing screen, and the repaint due since the sleep put one on the glass. Nothing is sent after a wake until the picture is
+   no longer mostly black and has rested 80 ms (0.5 s with frames still coming), 1.5 s at most (a dark page stays dark). */
+static double go103_wake_t0 = 0, go103_lit_at = 0;
+static void go103_wake_begin(void) {
+    go103_wake_t0 = now(); go103_lit_at = 0; hold_until = go103_wake_t0 + 1.6; want_full = 0; sleep_shown = 0; sleeping = 0;
+}
+static void go103_wake_tick(double t) {
+    static double probe = 0;
+    if (go103_wake_t0 <= 0) return;
+    if (screen_off) { go103_wake_t0 = 0; hold_until = 0; return; }
+    int capped = t - go103_wake_t0 >= 1.5;
+    if (!capped) {
+        if (t - probe < 0.04 || last_frame <= go103_wake_t0) return;
+        probe = t;
+        if (plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 50)) { go103_lit_at = 0; return; }
+        if (go103_lit_at <= 0) go103_lit_at = t;
+        if (t - last_frame < 0.08 && t - go103_lit_at < 0.5) return;
+    }
+    fprintf(stderr, "epdbridge: wake: %s %.2f s after the display, painting\n", capped ? "still dark" : "picture up", t - go103_wake_t0);
+    go103_wake_t0 = 0; hold_until = 0; want_full = 1; wake_flash = 1;
+}
 static void screen_state_tick(void) { SECT("screen_state_tick");
     /* the DSI dpms node stays "On" on this build even with the display off, so ask Android */
     /* two DSI connectors are listed; the first mScreenState line is not the panel's, so the
@@ -6735,6 +6758,7 @@ static void screen_state_tick(void) { SECT("screen_state_tick");
         if (off) { if (deep_off_at <= 0) deep_off_at = sleep_clock(); if (off_since <= 0 && !off_bounce) off_since = sleep_clock(); sleep_alarm_arm(); }
         else if (!off_bounce) { deep_leave("display on (polled)"); if (cfg_wake_clean) late_full_at = 0; }
         if (off) go103_sleep_picture();
+        else if (IS_GO103 && booted) { go103_wake_begin(); return; }
         if (off) { in_keyguard = 1; apply_mode(fg_mode); } else if (wake_at == 0) { if (want_full != 1) want_full = 2; full_wait_since = now(); sleep_shown = 0; sleeping = 0;   /* a whole-screen clean already due (the boot's home screen, wake_clean) stays due */ if (!booted && !boot_lock_started) { boot_lock_started = 1; lock_page_start(); fprintf(stderr, "epdbridge: boot: display on, starting our lock screen early\n"); } }   /* 2: wait for the first frame after wake, then one whole-screen redraw */
     }
 }
@@ -6743,6 +6767,7 @@ static void screen_state_tick(void) { SECT("screen_state_tick");
    picture. A property read is a memory read: every pass of the loop. */
 static void go103_screen_tick(void) {
     if (!IS_GO103) return;
+    go103_wake_tick(now());
     static const prop_info *pi = NULL; static double look_at = 0; double t = now();
     if (!pi) { if (t < look_at) return; look_at = t + 1.0; pi = __system_property_find("debug.tracing.screen_state"); if (!pi) return; }
     char v[PROP_VALUE_MAX] = {0}; __system_property_read(pi, NULL, v);
@@ -10631,6 +10656,9 @@ static void sc_tick(double t) {
    field's edge, the battery and the sleep screen blink. The status line's ghost came largely from its 80 % alpha and double
    shadow, both gone (tools/patch-systemui-indication.py, overlays/booxos-systemui-cp4a). */
 static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigned width, unsigned height) {
+    /* Go 10.3 (2026-12-24): the lock screen there is Android's own, grey: DU leaves it black and white, so without a finger on it it is painted in GC16 */
+    int kg103 = IS_GO103 && in_keyguard && !full && !t_down && !pen_down && wave_two_tone(wave) && (long)width * height >= (long)SCREEN_W * SCREEN_H / 4;
+    if (kg103) wave = WAVE_GC16;
     if (cfg_kg_clean && in_keyguard && !kg_cleaning && !full && wave_two_tone(wave) && !night_theme_now() && width && height) {
         if (!kg_clean_at) { kg_l = left; kg_t = top; kg_r = left + width; kg_b = top + height; }
         else { if (left < kg_l) kg_l = left; if (top < kg_t) kg_t = top; if (left + width > kg_r) kg_r = left + width; if (top + height > kg_b) kg_b = top + height; }
@@ -10678,6 +10706,7 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
         ss = stock_send_rec(stock_cur, regional_full ? 0 : stock_marks, stock_regal16, send_src == SRC_LIVE || (wave_two_tone(wave) && !full && !settled_send && !cleanup_sending), full, wave);
         wave = ss.wave; full = ss.full;
         if (IS_GO103 && wave == WAVE_A2_REAL && cfg_go103_du) wave = WAVE_A2;   /* see pen_wave */
+        if (kg103) wave = WAVE_GC16;
         if (ss.whole) { u.left = 0; u.top = 0; u.width = SCREEN_W; u.height = SCREEN_H; }   /* the tap clean is the physical screen, not the diagnostic rect (R12.8) */
     }
     if (wave == WAVE_GC16 && !full && cur_dark > 0 && !in_keyguard && !own_ui && u.width >= SCREEN_W / 2) wave = WAVE_REGAL;   /* darkened text pages turn with Regal, the ghost-reducing text waveform the stock reader uses (2026-09-17) */
@@ -12967,7 +12996,7 @@ int main(int argc, char **argv) {
                 if (sc_pix && plane_snapshot_new(sc_pix)) { sc_pix_ok = 1; sc_pix_at = now(); light_ref_from(sc_pix); }
                 light_sys_at = t; light_second_at = 0; switch_full_next = 0; light_retry_at = 0; busy_until = now() + wave_gate(cfg_wake_wave);
                 fprintf(stderr, "epdbridge: wake: one whole-screen clean in wave %d, the glass reference taken from it\n", cfg_wake_wave);
-                wake2_at = cfg_wake_wave2 ? busy_until : 0;
+                wake2_at = cfg_wake_wave2 && !IS_GO103 ? busy_until : 0;   /* Go 10.3: wave 12 goes out as GC16, a second one is only a second flash */
             }
             if (r == 0) { if (verbose) fprintf(stderr, "epdbridge: %s clean\n", want_full == 1 ? "whole-screen" : "idle/switch"); want_full = 0; want_clean = 0; scrolled_since_clean = 0; wake_flash = 0;
                 /* a whole-screen repaint of a dark page (a rotation): the dark clean over the whole screen follows, the quick passes if dark_push (2026-10-01, the owner's ask) */

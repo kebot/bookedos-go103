@@ -135,3 +135,10 @@ The engine already sends `service call SurfaceFlinger 1008 i32 1`, which this pa
 
 ## Hard limits
 Never write `erase`, `force_update_fw`, `reset_test`; never read `panel_init/clean/last`.
+
+**Black screen after a wake (2026-12-24, found by the owner on trial 3, fixed in the engine).** Android's first frames after a wake are
+black, and a repaint left over from the sleep put one on the panel. Opening the cover also started the Go 7's own wake, which waited up
+to 20 s for a lock page this tablet does not show. Now: nothing is sent until the picture is no longer mostly black (1.5 s at most), the
+cover is left to Android (it gets the sensor's POWER and WAKEUP keys), one GC16 flash per wake instead of two, and the grey lock screen
+is painted in GC16, not DU. Six rounds (power key events and the sensor's events injected): picture up 0.5 to 0.9 s after the display, no
+driver error. Trial 3's image still holds the older engine: load `out/epdbridge` again after each start of that trial.
