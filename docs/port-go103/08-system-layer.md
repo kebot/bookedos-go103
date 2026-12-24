@@ -110,3 +110,6 @@ One swipe in five after that update was drawn without the DU step: the launcher 
 passes the engine tests, **not yet run on the tablet**; for the next build (`out/epdbridge`).
 
 Power off in our menu works, and the tablet starts again after it (the owner). Work stops here for now: [09](09-wrap-up.md).
+
+Build **go103-install-20261224-235701** (all fixes of the review, the new start guard; epdsettings 31, keyboard and reader 6) went on with `install.py edl` and `update`: every range verified,
+start confirmed at 86 s, 37 note files identical [M]. Charging while powered off is not tried on the tablet yet.

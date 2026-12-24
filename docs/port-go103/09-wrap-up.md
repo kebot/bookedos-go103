@@ -14,7 +14,7 @@ Go 10.3 Gen 2 and Lumi are different hardware. The name BookedOS is not free for
 - **Apps:** Notes, Reader, Feeds, Keyboard, Settings, Clock, Calculator, Files, Weather and Blocker, with layouts for the larger screen.
 - **Quick Panel:** opens from the whole status bar and from a swipe down on the home screen; Alerts in it leads to Android's notifications. First drawing 0.3 to 0.6 s after the swipe, 0.7 to 1.0 s before.
 
-On the tablet: build `go103-install-20261224-222926`. Three updates kept all 37 note files; sleep and wake 16 of 16 in the last run; Power off and starting again work.
+On the tablet: build `go103-install-20261224-235701`, with the fixes of the review below. Four updates kept all 37 note files; sleep and wake 16 of 16 in the last run; Power off and starting again work.
 
 ## Updating over USB
 
