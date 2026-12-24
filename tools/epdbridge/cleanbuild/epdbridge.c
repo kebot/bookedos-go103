@@ -6709,12 +6709,12 @@ static int fb_dmabuf;   /* defined with the framebuffer code below */
 static double go103_pic_at = 0; static long go103_pic_f0 = -1;
 static void go103_sleep_picture(void) {
     if (!IS_GO103 || !cfg_go103_sleep_pic || panel_final) return;
-    static const char *paths[] = { "/data/local/onyx/sleep.gray", "/system/etc/go103-sleep.gray" };
-    size_t n = (size_t)SCREEN_W * SCREEN_H, got = 0; unsigned char *pic = malloc(n);
-    for (int i = 0; pic && i < 2 && got != n; i++) {
+    static const char *paths[] = { APP_DIR "/sleep_user.gray", "/data/local/onyx/sleep.gray", "/system/etc/go103-sleep.gray" };
+    size_t n = (size_t)SCREEN_W * SCREEN_H, got = 0; unsigned char *pic = malloc(n); int from = 0;
+    for (int i = 0; pic && i < 3 && got != n; i++) {
         struct stat st; int fd = open(paths[i], O_RDONLY | O_CLOEXEC); if (fd < 0) continue;
         got = 0; if (!fstat(fd, &st) && (size_t)st.st_size == n) for (ssize_t k; got < n && (k = read(fd, pic + got, n - got)) > 0; got += (size_t)k) {}
-        close(fd);
+        close(fd); from = i;
     }
     /* The driver takes the last frame Android committed. With the display off the plane names no buffer any more, and the one
        mapped here last can be the one before (Android's black dozing frame came after it): the picture then went into the wrong
@@ -6747,7 +6747,7 @@ static void go103_sleep_picture(void) {
     }
     if (r == 0) { go103_sleep_pics++; sleep_shown = 1; ux0 = -1; gx0 = -1; a2_ghost = 0; }
     go103_pic_at = now();
-    fprintf(stderr, "epdbridge: sleep picture %s (%.0f ms, %d buffers)\n", r == 0 ? "drawn" : got != n ? "has no file" : strerror(errno), (now() - t0) * 1000, bufs); free(pic);
+    fprintf(stderr, "epdbridge: sleep picture %s (%.0f ms, %d buffers, %s)\n", r == 0 ? "drawn" : got != n ? "has no file" : strerror(errno), (now() - t0) * 1000, bufs, from == 0 ? "the owner's" : "built in"); free(pic);
     if (got != n) go103_pic_at = 0;
 }
 /* A second later the panel's frame counter must have moved by one GC16 at least; if not, the picture is drawn again, twice at most. */

@@ -66,4 +66,21 @@ step is a held command, and `WINDOW ... keyguard=1` sets `sleeping`, which freez
 - Found on the way: the engine tried to save its state **on every pass of its loop** (no `/data/local/onyx`) and looked up colours it may not change. Both fixed.
   Idle, 15 s: engine and system_server 146 ticks before, 63 after. The battery measurement (W6) should start on the new build.
 - `backup-notes.sh`: 37 note files identical. `install_sim.py`: 19 checks, with old to new to old on the real images.
-- **Build go103-install-20261224-211419 is ready and not on the tablet.** The tablet is back on 200620's own engine and app, helper off.
+- Build go103-install-20261224-211419 **went on the tablet the same evening with `install.py update`** (owner's yes): first real update, `/data` kept, 37 note files identical,
+  helper on, start confirmed at 85 s; a restart from our power menu was confirmed at 69 s.
+
+## Second batch, 2026-12-24: state of the stages
+
+| Stage | State |
+|---|---|
+| Y0 to Y4, Y6 to Y8 | On the tablet. Power off in our menu not pressed yet; Restart works |
+| Y3 "Close all" | Done: this wide switcher has no Screenshot button, so the pill stands under the cards (`closeAllUnder`); 17 recent apps to 2 [M] |
+| Y5 | Done: − and + on each row; Cancel gives back the same `epd.conf`, byte for byte [M] |
+| Y9 | Colours done and live (white shade, black status icons, black dark theme) as fabricated overlays. The Settings icons need `BooxOsSettingsOverlay.apk`: in the next build, off, switched on by step 2; **not seen on the tablet yet**. `systemui`'s drawables and scrim value left out: they crash LineageOS's KeyguardService (`tools/a17-overlay-build.sh`). `rotation` not needed: all apps turn |
+| Y10 | Blocker is on the tablet; Android's VPN question is the owner's to answer, so blocking is **not tested**. App Setup left out: no stores asked for |
+| Y11 | Sleep picture page done: on or off, own picture through the photo picker, turned as the panel is [M]; needs the next build's engine. Battery (W6) and the deep sleep pieces (W10) wait for measured nights |
+| Y12 | Keyboard: 693 dp board in the middle, 11 mm keys [M]. Reader: 5 covers to a row, 6 on its side (tests only: no books on the tablet). Dark theme black [M]. Updater left out: one private tablet, updated over USB |
+
+Build **go103-install-20261224-214102** holds all of this. 19 simulator checks, with 200620 and back. Not on the tablet: it needs the owner's yes (R4).
+The apps of this batch run from `/data` until then; after the update: `pm uninstall-system-updates` for epdsettings, keyboard, reader, and check `pm path`; Blocker's copy
+from `/data` likewise (its VPN permission stays).

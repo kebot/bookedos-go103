@@ -14,7 +14,20 @@ android surface_container_lowest system_surface_container_lowest_light ffffff
 android background system_background_light ffffff
 android a200 system_accent2_200 ffffff
 android eff1 system_surface_effect_1_light e6e6e6
+android dsf system_surface_dark 000000
+android dbg system_background_dark 000000
+android ddim system_surface_dim_dark 000000
+android dbr system_surface_bright_dark 000000
+android dc system_surface_container_dark 000000
+android dcl system_surface_container_low_dark 000000
+android dcll system_surface_container_lowest_dark 000000
+android dch system_surface_container_high_dark 000000
+android deff1 system_surface_effect_1_dark 333333
 com.android.systemui shade shade_panel_fallback ffffff
+com.android.systemui stfg light_mode_icon_color_single_tone 000000
+com.android.systemui stfill light_mode_icon_color_dual_tone_fill 000000
+com.android.systemui card notification_focus_overlay_color 000000
+com.android.systemui pin pin_bouncer_action_button_bg dddddd
 com.android.launcher3 ovscrim overview_scrim ffffff
 com.android.launcher3 wfall widget_picker_blur_fallback_light ffffff
 com.android.launcher3 folder folder_background_light ffffff
@@ -22,10 +35,12 @@ com.android.launcher3 icfg themed_icon_color 000000
 com.android.launcher3 icbg themed_icon_background_color ffffff
 L
 }
-if [ "$1" = off ]; then colours | while read -r t n c v; do cmd overlay disable --user 0 $PRE$n </dev/null; done; cmd overlay disable --user 0 com.bookedos.overlay.launcher 2>/dev/null; exit 0; fi
+if [ "$1" = off ]; then cmd overlay disable --user 0 com.bookedos.overlay.settings 2>/dev/null; colours | while read -r t n c v; do cmd overlay disable --user 0 $PRE$n </dev/null; done; cmd overlay disable --user 0 com.bookedos.overlay.launcher 2>/dev/null; exit 0; fi
 colours | while read -r t n c v; do
     { cmd overlay fabricate --target $t --name bk_$n $t:color/$c 0x1c 0xff$v && cmd overlay enable --user 0 $PRE$n; } </dev/null || log -t go103 "look: $n not set"
 done
+cmd overlay enable --user 0 com.bookedos.overlay.settings 2>/dev/null </dev/null
+[ "$1" = colours ] && exit 0
 # the launcher's own settings: icon shape, one-colour icons (its app list has a switch that only its file holds)
 A=content://com.android.launcher3.grid_control; F=/data/data/com.android.launcher3/shared_prefs/com.android.launcher3.prefs.xml
 content update --uri $A/shape --bind shape_key:s:rounded_rect

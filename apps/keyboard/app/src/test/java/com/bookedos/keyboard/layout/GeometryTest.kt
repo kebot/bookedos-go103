@@ -68,6 +68,20 @@ class GeometryTest {
         }
     }
 
+    @Test fun aWidePanelGetsACentredBoardOfFingerSizedKeys() {
+        val d = 300f / 160f   // the Go 10.3: 300 px to the inch
+        for ((w, landscape) in listOf(1860 to false, 2480 to true)) for (l in all(LayoutOptions(numberRow = true))) {
+            val p = Geometry.place(l, w, d, landscape, 1f, true, 0)
+            val mm = p.unitPx / 300f * 25.4f
+            assertTrue("a key of $mm mm", mm in 9f..12f)
+            assertEquals("centred", p.strip!!.left, w - p.strip!!.right, 1f)
+            for (k in p.keys) assertTrue(k.hit.left >= p.strip!!.left && k.hit.right <= p.strip!!.right)
+            assertEquals("nothing beside the board", null, p.keyAt(10f, p.height - 20f))
+        }
+        val side = Geometry.place(Layouts.letters(LayoutOptions()), 1680, density, true, 1f, true, 0)
+        assertEquals("the Go 7 on its side keeps the whole width", 1680f, side.strip!!.right, 0f)
+    }
+
     @Test fun theStripKeepsItsHeight() {
         val l = Layouts.letters(LayoutOptions())
         val a = Geometry.place(l, 1264, density, false, 1f, true, 51)

@@ -405,9 +405,10 @@ class LibraryActivity : Activity() {
         when (prefs.libraryView) {
             "grid" -> {
                 val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(Design.dp(context, 20f), Design.dp(context, 4f), Design.dp(context, 20f), Design.dp(context, 4f)) }
-                items.chunked(GRID_COLUMNS).forEach { pair ->
+                val columns = gridColumns(resources.configuration.screenWidthDp)
+                items.chunked(columns).forEach { pair ->
                     val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = Design.dp(context, 22f) } }
-                    for (i in 0 until GRID_COLUMNS) {
+                    for (i in 0 until columns) {
                         val it = pair.getOrNull(i)
                         val cell = if (it != null) gridCell(it) else View(this)
                         cell.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) leftMargin = Design.dp(this@LibraryActivity, GRID_GAP_DP) }
@@ -529,7 +530,7 @@ class LibraryActivity : Activity() {
     }
 
     /** A grid cell's width: the screen less the grid's padding and the gaps between its columns. */
-    private fun gridCoverPx(): Int = ((resources.displayMetrics.widthPixels - Design.dp(this, 20f + 20f + GRID_GAP_DP * (GRID_COLUMNS - 1))) / GRID_COLUMNS).coerceAtLeast(1)
+    private fun gridCoverPx(): Int = gridColumns(resources.configuration.screenWidthDp).let { n -> ((resources.displayMetrics.widthPixels - Design.dp(this, 20f + 20f + GRID_GAP_DP * (n - 1))) / n).coerceAtLeast(1) }
 
     /** The list view's row: its cover, title, author and its line ([detail]); [big] for Continue. */
     private fun listRow(item: ShelfItem, big: Boolean = false): View = LinearLayout(this).apply {
@@ -907,7 +908,8 @@ class LibraryActivity : Activity() {
          * The grid: three covers to a row, each far larger than a row's in the list, with its details under it (the owner,
          * 2026-09-24: "larger thumbnails of book art ... with details"). Two to a row showed a row and a half a screen.
          */
-        private const val GRID_COLUMNS = 3
+        /** Covers to a row: three on the Go 7 and the Palma; on a wide panel (the Go 10.3, 992 dp upright) as many of about 190 dp as fit. */
+        fun gridColumns(widthDp: Int): Int = if (widthDp > 900) widthDp / 190 else 3
         private const val GRID_GAP_DP = 16f
         val SORT_KEYS = listOf("recent", "title", "author", "added")
         val SORT_LABELS = listOf("Last read", "Title", "Author", "Date added")

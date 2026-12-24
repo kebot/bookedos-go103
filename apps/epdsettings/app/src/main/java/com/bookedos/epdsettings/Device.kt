@@ -18,7 +18,14 @@ val palmaDevice: Boolean get() = deviceName == "palma1"
 val go103Device: Boolean get() = deviceName == "go103"
 
 /** The panel entries this device has no hardware for: never shown, not even from a saved list. */
-fun absentPanelItems(go103: Boolean): Set<String> = if (go103) setOf(PanelItem.BRIGHTNESS.key, PanelItem.WARMTH.key, PanelItem.ADJUST.key /* made for side buttons */) else emptySet()
+fun absentPanelItems(go103: Boolean): Set<String> = if (go103) setOf(PanelItem.BRIGHTNESS.key, PanelItem.WARMTH.key) else emptySet()
+
+/** Left, top, right, bottom of the "Close all" pill: 24 dp under the lowest card, centred, never into the 72 dp of the task bar. */
+fun closeAllUnder(cardsBottom: Int, w: Int, h: Int, density: Float): IntArray {
+    val pw = (160 * density).toInt(); val ph = (48 * density).toInt()
+    val top = minOf(cardsBottom + (24 * density).toInt(), h - (72 * density).toInt() - ph)
+    return intArrayOf((w - pw) / 2, top, (w + pw) / 2, top + ph)
+}
 
 /** The Go 10.3: the light tiles and the wallpaper are taken out of Android's lists; the other tiles, off in the first builds, are back. */
 fun hideAbsentParts(ctx: Context) {

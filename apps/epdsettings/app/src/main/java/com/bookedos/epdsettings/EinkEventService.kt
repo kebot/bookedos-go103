@@ -517,9 +517,19 @@ class EinkEventService : AccessibilityService() {
     private fun overviewAnchor(): android.graphics.Rect? = try {
         val root = rootInActiveWindow
         if (root == null || root.packageName?.toString() != homePkg) null
+        else if (go103Device) wideSwitcherAnchor(root)
         else root.findAccessibilityNodeInfosByViewId("$homePkg:id/action_screenshot")
             .firstOrNull { it.isVisibleToUser }?.let { n -> android.graphics.Rect().also { n.getBoundsInScreen(it) } }?.takeIf { !it.isEmpty }
     } catch (_: Exception) { null }
+
+    /** The Go 10.3's wide switcher has no Screenshot button: the pill stands in the blank band under the cards, centred. */
+    private fun wideSwitcherAnchor(root: android.view.accessibility.AccessibilityNodeInfo): android.graphics.Rect? {
+        val screen = (getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).maximumWindowMetrics.bounds
+        val cards = listOf("task_view_single", "task_view_grouped", "task_view_desktop").flatMap { root.findAccessibilityNodeInfosByViewId("$homePkg:id/$it") }
+            .filter { it.isVisibleToUser }.map { n -> android.graphics.Rect().also { n.getBoundsInScreen(it) } }.filter { !it.isEmpty }
+        return closeAllUnder(cards.maxOfOrNull { it.bottom } ?: return null, screen.width(), screen.height(), resources.displayMetrics.density)
+            .let { android.graphics.Rect(it[0], it[1], it[2], it[3]) }
+    }
 
     /** Looks left before the pill is shown: the switcher's actions row can take a moment to be laid out. */
     private var overviewTries = 0

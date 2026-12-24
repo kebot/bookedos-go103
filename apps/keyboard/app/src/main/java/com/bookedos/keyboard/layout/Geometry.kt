@@ -31,13 +31,15 @@ object Geometry {
         val stripH = if (strip) px(stripDp(landscape)).roundToInt() else 0
         val pitch = px(rowPitchDp(landscape, heightScale))
         val gapV = px(Tokens.KEY_GAP_V); val gapH = px(Tokens.KEY_GAP_H); val side = px(Tokens.SIDE_PAD)
-        val unit = (widthPx - 2 * side) / 10f
+        val board = if (widthPx / density > Tokens.WIDE_FROM) px(Tokens.WIDE_BOARD).roundToInt() else widthPx
+        val left = ((widthPx - board) / 2).toFloat(); val right = left + board   // blank paper beside a board narrower than the panel
+        val unit = (board - 2 * side) / 10f
         val placed = mutableListOf<PlacedKey>()
         var y = stripH.toFloat()
         layout.rows.forEachIndexed { r, row ->
             val h = pitch * row.height
             val top = y.roundToInt(); val bottom = (y + h).roundToInt()
-            var x = side
+            var x = left + side
             val inRow = mutableListOf<PlacedKey>()
             for (key in row.keys) {
                 val w = key.width * unit
@@ -50,8 +52,8 @@ object Geometry {
                 x += w
             }
             // the outer keys take the edges, the 'a' and 'l' the half-unit spaces beside them
-            inRow.firstOrNull()?.hit?.left = 0f
-            inRow.lastOrNull()?.hit?.right = widthPx.toFloat()
+            inRow.firstOrNull()?.hit?.left = left
+            inRow.lastOrNull()?.hit?.right = right
             placed += inRow
             y += h
         }
@@ -59,6 +61,6 @@ object Geometry {
         val height = keysBottom + px(Tokens.BOTTOM_PAD).roundToInt() + bottomInsetPx
         // the last row's targets reach the keyboard's bottom edge, the first row's the strip
         placed.filter { it.row == layout.rows.size - 1 }.forEach { it.hit.bottom = height.toFloat() }
-        return Placement(placed, if (strip) RectF(0f, 0f, widthPx.toFloat(), stripH.toFloat()) else null, widthPx, height, unit)
+        return Placement(placed, if (strip) RectF(left, 0f, right, stripH.toFloat()) else null, widthPx, height, unit)
     }
 }

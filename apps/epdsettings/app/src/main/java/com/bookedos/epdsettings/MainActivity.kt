@@ -208,12 +208,12 @@ private fun styleTitle(name: String, builtIn: Boolean) = if (builtIn && name == 
 private val PAGES = mapOf(
     "appearance" to "Appearance", "styles" to "Saved styles", "calibration" to "Find my style",
     "refresh" to "Refresh", "cleanup" to "Refresh cleanup", "buttons" to "Buttons", "timing" to "Button timing",
-    "scroll" to "Scrolling", "sleep" to "Sleep & wake", "pictures" to "Pictures", "pen" to "Pen", "pen_details" to "Pen details",
+    "scroll" to "Scrolling", "sleep" to "Sleep & wake", "pictures" to "Pictures", "sleeppic" to "Sleep picture", "pen" to "Pen", "pen_details" to "Pen details",
     "more" to "More settings", "dev" to "Developer tools")
 private val PARENT = mapOf("styles" to "appearance", "calibration" to "appearance", "cleanup" to "refresh", "timing" to "buttons",
     "pen_details" to "pen", "dev" to "more")
 /** Pages whose settings are the same for every app: they always edit the device. */
-private val DEVICE_PAGES = setOf("cleanup", "timing", "sleep", "pictures", "pen", "pen_details", "more")
+private val DEVICE_PAGES = setOf("cleanup", "timing", "sleep", "pictures", "sleeppic", "pen", "pen_details", "more")
 
 @Composable
 fun SettingsScreen(activity: ComponentActivity, launchIntent: Intent?) {
@@ -352,6 +352,7 @@ fun SettingsScreen(activity: ComponentActivity, launchIntent: Intent?) {
                 "scroll" -> ScrollPage(config, scope, sc, ::update)
                 "sleep" -> SleepPage(config, ::labelOf, ::update) { slot -> picking = slot }
                 "pictures" -> PicturesPage(activity, config, ::update)
+                "sleeppic" -> SleepPicturePage(activity, config, ::update)
                 "pen" -> PenPage(config, ::update, open)
                 "pen_details" -> PenDetailsPage(config, ::update, open)
                 "more" -> MorePage(activity, config, ::update, open)
@@ -430,6 +431,7 @@ private fun HomePage(activity: ComponentActivity, config: Config, scope: String,
     Section("Device")
     if (go103Device) {   // Android keeps the rest there (Device.kt)
         NavRow("Pen", if (config.penFast) "Draw ahead" else "Standard") { open("pen") }
+        NavRow("Sleep picture", if (!config.sleepPicture) "Off" else if (remember(config) { UserPictures.sleepFile(activity).exists() }) "Your picture" else "Default") { open("sleeppic") }
         NavRow("Quick Panel", "") { activity.startActivity(Intent(activity, QuickPanelActivity::class.java)) }
         Section("About"); About(activity); return
     }
@@ -760,6 +762,16 @@ private fun PicturesPage(activity: ComponentActivity, config: Config, update: (C
     PictureRow(activity, "Powered-off picture", { UserPictures.poweredOffFile(activity).exists() },
         { UserPictures.setPoweredOff(activity, it) }, { UserPictures.clearPoweredOff(activity) }) {}
     SwitchRow(config.offPicturesFollowTheme, "Powered-off picture follows theme") { update(config.copy(offPicturesFollowTheme = it)) }
+}
+
+// ============================ Sleep picture (Go 10.3) ============================
+@Composable
+private fun SleepPicturePage(activity: ComponentActivity, config: Config, update: (Config) -> Unit) {
+    SwitchRow(config.sleepPicture, "Picture while asleep") { update(config.copy(sleepPicture = it)) }
+    if (config.sleepPicture) PictureRow(activity, "Sleep picture", { UserPictures.sleepFile(activity).exists() },
+        { UserPictures.setSleep(activity, it) }, { UserPictures.clearSleep(activity) }) {}
+    else Text("The last page stays on the screen, readable by anyone.", fontSize = 16.sp, modifier = Modifier.padding(vertical = 8.dp))
+    NavRow("Screen timeout", "") { activity.startActivity(Intent(android.provider.Settings.ACTION_DISPLAY_SETTINGS)) }
 }
 
 // ============================ Pen ============================

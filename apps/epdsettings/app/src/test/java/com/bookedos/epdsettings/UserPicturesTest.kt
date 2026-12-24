@@ -57,4 +57,9 @@ class UserPicturesTest {
         assertFalse("following, light theme, a light picture", UserPictures.offInverted(true, false, true))
         assertFalse("not following: as chosen, whatever the theme", UserPictures.offInverted(false, false, false) || UserPictures.offInverted(false, true, true))
     }
+
+    @Test fun theSleepPictureIsTurnedAsThePanelIs() {
+        // 2 wide, 3 high: ab / cd / ef  ->  3 wide, 2 high: bdf / ace
+        org.junit.Assert.assertEquals("bdface", String(UserPictures.turnLeft(2, 3, "abcdef".toByteArray())))
+    }
 }

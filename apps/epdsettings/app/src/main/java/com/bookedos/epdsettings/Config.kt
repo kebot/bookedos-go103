@@ -176,6 +176,7 @@ data class Config(
     val extra: List<String> = emptyList(),
     // Stylus. Kept as its own group on purpose: everything here affects the pen path only, so a
     // setting that turns out badly costs a stroke and never a page of text.
+    val sleepPicture: Boolean = true,    // Go 10.3: a picture on the panel while asleep; off: the last page stays (the display service reads go103_sleep_pic)
     val penFast: Boolean = true,         // draw the stroke ourselves, ahead of the app (plotter mode)
     val penNib: Int = 3,                 // half width of our preview stroke, in pixels
     val penGateMs: Int = 140,            // spacing between stroke updates; the bridge's own default, and it floors it at the waveform's time
@@ -314,6 +315,7 @@ data class Config(
         appendLine("bands=8")
         appendLine("burst_ms=150")
         appendLine("pen=1")
+        if (go103Device) appendLine("go103_sleep_pic=${if (sleepPicture) 1 else 0}")
         appendLine("ink=${if (penFast) 1 else 0}")
         appendLine("ink_w=$penNib")
         appendLine("pen_gate_ms=$penGateMs")
@@ -529,6 +531,7 @@ data class Config(
                     "cold" -> v.toIntOrNull()?.let { c = c.copy(cold = it.coerceIn(0, 32)) }
                     "warm" -> v.toIntOrNull()?.let { c = c.copy(warm = it.coerceIn(0, 32)) }
                     "animate" -> c = c.copy(animate = v.trim() != "0")
+                    "go103_sleep_pic" -> c = c.copy(sleepPicture = v.trim() != "0")
                     "ink" -> c = c.copy(penFast = v.trim() == "1")
                     "ink_w" -> v.toIntOrNull()?.let { c = c.copy(penNib = it.coerceIn(1, 12)) }
                     "pen_gate_ms" -> v.toIntOrNull()?.let { c = c.copy(penGateMs = it.coerceIn(80, 600)) }

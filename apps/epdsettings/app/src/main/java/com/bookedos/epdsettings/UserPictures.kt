@@ -25,9 +25,14 @@ object UserPictures {
     const val POWERED_OFF = "powered_off_user.pgm"
     const val PANEL_W = 1264
     const val PANEL_H = 1680
+    /** Go 10.3: the sleep picture as the display service sends it: 2480 x 1860 grey bytes, the page turned as the panel is, no header. */
+    const val SLEEP = "sleep_user.gray"
+    const val SLEEP_W = 1860
+    const val SLEEP_H = 2480
     private const val WALLPAPER_MAX = 2048
 
     fun wallpaperFile(ctx: Context) = File(Store.dir(ctx), WALLPAPER)
+    fun sleepFile(ctx: Context) = File(Store.dir(ctx), SLEEP)
     fun poweredOffFile(ctx: Context) = File(Store.dir(ctx), POWERED_OFF)
 
     /** A rectangle in plain numbers (the JVM tests have no android.graphics). */
@@ -102,16 +107,29 @@ object UserPictures {
         writeAtomically(wallpaperFile(ctx), out.toByteArray())
     }.isSuccess
 
-    /** The powered-off picture from [uri]: cropped to cover the panel, at its size, in grey. True when kept. */
-    fun setPoweredOff(ctx: Context, uri: Uri): Boolean = runCatching {
-        val b = decode(ctx, uri) { w, h -> val s = maxOf(PANEL_W.toFloat() / w, PANEL_H.toFloat() / h); maxOf(PANEL_W, Math.ceil(w * s.toDouble()).toInt()) to maxOf(PANEL_H, Math.ceil(h * s.toDouble()).toInt()) }
-        val r = coverCrop(b.width, b.height, PANEL_W, PANEL_H)
-        val panel = Bitmap.createBitmap(PANEL_W, PANEL_H, Bitmap.Config.ARGB_8888)
-        Canvas(panel).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(b, Rect(r.left, r.top, r.right, r.bottom), Rect(0, 0, PANEL_W, PANEL_H), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)) }
+    /** [px], [w] x [h], a quarter turn to the left: the top right corner comes to the top left. */
+    fun turnLeft(w: Int, h: Int, px: ByteArray): ByteArray {
+        val out = ByteArray(px.size)
+        for (y in 0 until h) for (x in 0 until w) out[(w - 1 - x) * h + y] = px[y * w + x]
+        return out
+    }
+
+    /** The sleep picture from [uri] (Go 10.3). True when kept. */
+    fun setSleep(ctx: Context, uri: Uri): Boolean = runCatching { writeAtomically(sleepFile(ctx), turnLeft(SLEEP_W, SLEEP_H, cover(ctx, uri, SLEEP_W, SLEEP_H))) }.isSuccess
+    fun clearSleep(ctx: Context) { sleepFile(ctx).delete() }
+
+    /** The powered-off picture from [uri]. True when kept. */
+    fun setPoweredOff(ctx: Context, uri: Uri): Boolean = runCatching { writeAtomically(poweredOffFile(ctx), pgm(PANEL_W, PANEL_H, cover(ctx, uri, PANEL_W, PANEL_H))) }.isSuccess
+
+    /** The picture at [uri] cropped to cover [tw] x [th], at that size, in grey. */
+    private fun cover(ctx: Context, uri: Uri, tw: Int, th: Int): ByteArray {
+        val b = decode(ctx, uri) { w, h -> val s = maxOf(tw.toFloat() / w, th.toFloat() / h); maxOf(tw, Math.ceil(w * s.toDouble()).toInt()) to maxOf(th, Math.ceil(h * s.toDouble()).toInt()) }
+        val r = coverCrop(b.width, b.height, tw, th)
+        val panel = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+        Canvas(panel).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(b, Rect(r.left, r.top, r.right, r.bottom), Rect(0, 0, tw, th), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)) }
         b.recycle()
-        val g = grey(panel); panel.recycle()
-        writeAtomically(poweredOffFile(ctx), pgm(PANEL_W, PANEL_H, g))
-    }.isSuccess
+        return grey(panel).also { panel.recycle() }
+    }
 
     fun clearWallpaper(ctx: Context) { wallpaperFile(ctx).delete() }
     fun clearPoweredOff(ctx: Context) { poweredOffFile(ctx).delete() }

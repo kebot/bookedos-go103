@@ -17,6 +17,7 @@ step1() {
     done
     return 0
 }
+step2() { sh /system/bin/go103-look.sh colours; }     # status bar, notification cards, Settings: black and white (2026-12-24)
 i=$((at + 1))
 while [ "$(type step$i 2>/dev/null | grep -c function)" = 1 ]; do
     step$i || { log -t go103 "step $i failed, again at the next start"; exit 1; }

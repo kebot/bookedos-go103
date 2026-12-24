@@ -176,6 +176,8 @@ def main():
         if len(gray) != 2480 * 1860:
             raise SystemExit("sleep picture: wrong size")
         put["/system/product/overlay/BooxOsLauncherOverlay.apk"] = ((HERE.parent.parent / "overlays/booxos-launcher-go103/build/BooxOsLauncherOverlay.apk").read_bytes(), "0644", "system_file")   # tools/a17-overlay-build.sh booxos-launcher-go103
+        # Settings in black and white: in the image but off, go103-steps.sh switches it on; `cmd overlay disable com.bookedos.overlay.settings` takes it back
+        put["/system/product/overlay/BooxOsSettingsOverlay.apk"] = ((HERE.parent.parent / "overlays/booxos-settings/build/BooxOsSettingsOverlay.apk").read_bytes(), "0644", "system_file")   # tools/a17-overlay-build.sh booxos-settings
         put["/system/etc/go103-sleep.gray"] = (gray, "0644", "system_file")   # turned as the panel is; the engine draws it at screen off
         white = subprocess.run(["magick", "-size", "2480x2480", "xc:white", "png:-"], check=True, capture_output=True).stdout
         put["/system/etc/go103-wallpaper.png"] = (white, "0644", "system_file")   # ro.config.wallpaper

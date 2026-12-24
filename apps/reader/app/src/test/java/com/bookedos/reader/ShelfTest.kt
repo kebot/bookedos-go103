@@ -229,4 +229,9 @@ class ShelfTest {
         val b = open()
         for (s in all(b.window.decorView).filterIsInstance<BookShape>()) assertEquals(s.width * 3 / 2, s.height)
     }
+
+    @Test fun coversToARowFollowTheWidth() {
+        for ((dp, n) in listOf(438 to 3, 595 to 3, 791 to 3, 992 to 5, 1323 to 6))
+            org.junit.Assert.assertEquals("$dp dp", n, com.bookedos.reader.ui.LibraryActivity.gridColumns(dp))
+    }
 }
