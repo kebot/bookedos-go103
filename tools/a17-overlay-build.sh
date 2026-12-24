@@ -14,6 +14,8 @@ case $D in
   booxos-systemui) APK=BooxOsSystemUiOverlay.apk; EXTRA="-I reports/SystemUI-orig-device.apk";;
   booxos-framework) APK=BooxOsFrameworkOverlay.apk; EXTRA=""; BASE=reports/framework-res-device.apk;;
   booxos-launcher) APK=BooxOsLauncherOverlay.apk; EXTRA="";;   # never -I the launcher: an overlaid layout naming its ids crashed it (2026-10-12)
+  # Go 10.3: the same launcher overlay plus its own bottom row; not static: go103-look.sh turns it on after the start
+  booxos-launcher-go103) APK=BooxOsLauncherOverlay.apk; EXTRA="--min-sdk-version 30 --target-sdk-version 36"; RES=overlays/booxos-launcher/res; MAN=overlays/booxos-launcher/AndroidManifest.xml;;
   booxos-settings) APK=BooxOsSettingsOverlay.apk; EXTRA="";;
   booxos-rotation) APK=BooxOsRotationOverlay.apk; EXTRA="";;
   # CP4A (QPR2, Pixel UI) only: linked against CP4A's own framework-res for the same reason as booxos-framework

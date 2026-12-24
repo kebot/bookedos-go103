@@ -33,10 +33,14 @@
 #include <time.h>
 #include <stdint.h>
 #include <signal.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <pthread.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <dirent.h>
 #include <math.h>
 #include <drm.h>
@@ -49,6 +53,7 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 #include "engine.h"
 #include "coord.h"
+#include "panel_geom.h"
 #pragma GCC diagnostic pop
 
 /* This is Freescale/NXP's mxcfb_update_data, which Onyx's driver reuses verbatim: the
@@ -123,9 +128,10 @@ static void eng_files_tick(void);
 #define CMD_UPDATE 0x700c
 #define CMD_SCHEME 0x7006
 /* Panel size, set at start by the device profile (device_profile_select): the Go 7 is 1264 x 1680 portrait, the
+   Go 10.3 2480 x 1860 landscape, the
    Palma 1648 x 824 landscape (its composed plane buffer has the same orientation as its panel). Static buffers
    are sized for the largest panel side (SCREEN_MAX) so both fit; every use reads the runtime values. */
-#define SCREEN_MAX 1680
+#define SCREEN_MAX 2496   /* the Go 10.3: 2480 wide, its buffer 2496 */
 static int scr_w = 1264, scr_h = 1680;
 #define SCREEN_W scr_w
 #define SCREEN_H scr_h
@@ -138,10 +144,12 @@ static int scr_w = 1264, scr_h = 1680;
    (boox-palma docs/research/CPU-BASELINE.md, 2026-11-20): waveforms 1 (DU), 2 (GC16) and 4 (A2), flags 0 (0x10000,
    the TCON's UI mode, paints it white; 0x200000 blanks it), update mode 0 or 1, the rectangle clipped to the panel;
    anything else becomes GC16 with flags 0. The Go 7 path is untouched. */
-enum { DEV_GO7 = 0, DEV_PALMA1 = 1 };
 static int dev = DEV_GO7;
 static const char *dev_name = "go7";
+#define IS_GO7 (dev == DEV_GO7)
 #define IS_PALMA (dev == DEV_PALMA1)
+#define IS_GO103 (dev == DEV_GO103)
+#define LANDSCAPE_PANEL (!IS_GO7)   /* the portrait screen sits a quarter turn on the panel */
 #define DEVICE_FILE "/system/etc/epdbridge.device"
 static void device_profile_select(const char *forced) {   /* forced: --device NAME, for test runs from adb on an image without the file */
     char w[32] = {0};
@@ -149,38 +157,39 @@ static void device_profile_select(const char *forced) {   /* forced: --device NA
     if (forced) snprintf(w, sizeof w, "%s", forced);
     else if (f) { if (fscanf(f, "%31s", w) != 1) w[0] = 0; fclose(f); }
     int has_sepdc = access("/sys/class/sepdc", F_OK) == 0, has_ebc_class = access("/sys/class/ebc/version", F_OK) == 0;
-    if (!strcmp(w, "palma1")) { dev = DEV_PALMA1; dev_name = "palma1"; }
-    else if (w[0] && strcmp(w, "go7")) {
-        fprintf(stderr, "epdbridge: unknown device '%s' in %s: the panel is left alone\n", w, DEVICE_FILE);
+    char model[128] = {0}; { FILE *m = fopen("/proc/device-tree/model", "r"); if (m) { if (!fgets(model, sizeof model, m)) model[0] = 0; fclose(m); } }
+    dev = device_pick(w, model, has_sepdc, has_ebc_class);
+    if (dev == DEV_NONE) {   /* fail closed: another device's geometry and rules must never reach this panel */
+        fprintf(stderr, "epdbridge: '%s' in %s does not fit this hardware (model '%s', ebc class %d, sepdc %d): the panel is left alone\n",
+                w, DEVICE_FILE, model, has_ebc_class, has_sepdc);
         for (;;) pause();
     }
-    if (IS_PALMA && (!has_ebc_class || has_sepdc)) {
-        fprintf(stderr, "epdbridge: %s says palma1 but the hardware does not match (ebc class %d, sepdc %d): the panel is left alone\n",
-                DEVICE_FILE, has_ebc_class, has_sepdc);
-        for (;;) pause();
-    }
-    /* fail closed (camera plan review, review finding 2, 2026-11-20): Palma hardware (the ebc class, no sepdc) with a
-       missing or "go7" profile must not be driven with the Go 7's geometry and rules: nothing is sent at all */
-    if (!IS_PALMA && !has_sepdc && has_ebc_class) {
-        fprintf(stderr, "epdbridge: Palma hardware (ebc class, no sepdc) but the profile says go7 or is missing (%s): the panel is left alone\n", DEVICE_FILE);
-        for (;;) pause();
-    }
-    if (!IS_PALMA && !has_sepdc) fprintf(stderr, "epdbridge: device go7 but no /sys/class/sepdc (continuing as before)\n");
-    if (IS_PALMA) { scr_w = 1648; scr_h = 824; }
+    if (IS_GO7 && !has_sepdc) fprintf(stderr, "epdbridge: device go7 but no /sys/class/sepdc (continuing as before)\n");
+    if (IS_PALMA) { dev_name = "palma1"; scr_w = 1648; scr_h = 824; }
+    if (IS_GO103) { dev_name = "go103"; scr_w = 2480; scr_h = 1860; }
     fprintf(stderr, "epdbridge: device %s, panel %dx%d\n", dev_name, scr_w, scr_h);
 }
+/* --panel-only: the first runs on a new device. The panel and nothing else: no Android setting, service, key or power
+   command. Queries still run; anything else is counted, logged and answered as failed. */
+static int panel_only = 0; static long panel_only_held = 0;
+static __thread int go103_pass = 0;   /* this thread is carrying out an event of go103_event_kind 3: its commands run */
+static int system_gate(const char *cmd) {
+    if (!panel_only || go103_pass || shell_is_query(cmd)) return system(cmd);
+    if (panel_only_held++ < 40) fprintf(stderr, "epdbridge: panel-only: held: %.120s\n", cmd);
+    return -1;
+}
+#define system system_gate
 static unsigned long palma_fixed = 0;
 static int ebc_send(int fd, struct ebc_update *u) {   /* every 0x700c of the daemon; the Palma rules in the profile block */
-    if (IS_PALMA) {
+    if (IS_GO103 && access("/data/local/tmp/panel.stop", F_OK) == 0) return 0;   /* the owner's stop file: nothing is sent, nobody retries */
+    if (!IS_GO7) {
         unsigned w0 = u->waveform_mode, f0 = u->flags;
-        if (u->waveform_mode != 1 && u->waveform_mode != 2 && u->waveform_mode != 4) u->waveform_mode = 2;
         u->flags = 0; u->dither = 0; u->quant_bit = 0; memset(&u->alt_buffer_data, 0, sizeof u->alt_buffer_data);
-        if (u->update_mode > 1) u->update_mode = 1;
-        if (u->left >= (unsigned)SCREEN_W || u->top >= (unsigned)SCREEN_H || !u->width || !u->height) return 0;
-        if (u->left + u->width > (unsigned)SCREEN_W) u->width = SCREEN_W - u->left;
-        if (u->top + u->height > (unsigned)SCREEN_H) u->height = SCREEN_H - u->top;
+        unsigned l = u->left, t = u->top, w = u->width, h = u->height, wave = u->waveform_mode, mode = u->update_mode;
+        if (!send_clip(&l, &t, &w, &h, &wave, &mode, SCREEN_W, SCREEN_H)) return 0;
+        u->left = l; u->top = t; u->width = w; u->height = h; u->waveform_mode = wave; u->update_mode = mode;
         if ((w0 != u->waveform_mode || f0) && palma_fixed++ < 20)
-            fprintf(stderr, "epdbridge: palma: request wave %u flags 0x%x sent as wave %u flags 0\n", w0, f0, u->waveform_mode);
+            fprintf(stderr, "epdbridge: %s: request wave %u flags 0x%x sent as wave %u flags 0\n", dev_name, w0, f0, u->waveform_mode);
     }
     int r = ioctl(fd, CMD_UPDATE, u);
     /* the Palma's driver answers 1 for an update it took; the Go 7's answers 0, and every caller reads anything but 0 as
@@ -189,7 +198,7 @@ static int ebc_send(int fd, struct ebc_update *u) {   /* every 0x700c of the dae
     else if (IS_PALMA && r > 1) { static int odd; if (odd++ < 5) fprintf(stderr, "epdbridge: palma: ioctl 0x700c returned %d (unknown; only 1 is known as taken)\n", r); }
     return r;
 }
-static int ebc_scheme(int fd, int v) { if (IS_PALMA) return 0; return ioctl(fd, CMD_SCHEME, &v); }   /* the Palma: never measured, not sent */
+static int ebc_scheme(int fd, int v) { if (!IS_GO7) return 0; return ioctl(fd, CMD_SCHEME, &v); }   /* the others: never measured, not sent */
 /* USER waveform mode numbers, as passed to the driver.
  *
  * WAVE_A2 is misnamed and has been since the first version of this file: user mode 1 is DU, a
@@ -438,7 +447,10 @@ static int coord_box_busy(unsigned l, unsigned tp, unsigned w, unsigned h, int w
     pthread_mutex_lock(&eng_m); int c = coord_conflict_wave(&coord_c, crect_make((int)l, (int)tp, (int)w, (int)h), 0, wave); pthread_mutex_unlock(&eng_m);
     return c;
 }
+static int ui_height(void);
+static int caret_like_box(unsigned w, unsigned h) { if (IS_GO103 && ui_height() == SCREEN_W) { unsigned x = w; w = h; h = x; } return w <= 48 && h <= 160 && h >= w * 2; }   /* a caret, on its side where the panel is turned */
 static int caret_same(unsigned l, unsigned tp, unsigned w, unsigned h, double t) {
+    caret_turned = IS_GO103 && ui_height() == SCREEN_W;
     int same = caret_seen(&car_s, crect_make((int)l, (int)tp, (int)w, (int)h), t);
     if (caret_shape(crect_make((int)l, (int)tp, (int)w, (int)h))) { cr_l = l; cr_t = tp; cr_w = w; cr_h = h; cr_at = t; }
     return same;
@@ -500,7 +512,7 @@ static int type_paint(double t, unsigned x, unsigned y, unsigned w, unsigned h) 
     if (line_ok) {
         struct crect lb;
         if (kb_line) { int a = (kb_line_t - 16) & ~7, b = kb_line_b + 16; lb = ui_rows(a < 0 ? 0 : a, b > uh ? uh : b); }   /* the app's own line, padded, in the user's rows */
-        else { lb = caret_line(&car_s, t, SCREEN_W, SCREEN_H); if (crect_empty(lb)) { lb.l = 0; lb.r = SCREEN_W; lb.t = cr_t > 16 ? (cr_t - 16) & ~7u : 0; lb.b = cr_t + cr_h + 16; if (lb.b > SCREEN_H) lb.b = SCREEN_H; } }
+        else { lb = caret_line(&car_s, t, SCREEN_W, SCREEN_H); if (crect_empty(lb) && !caret_turned) { lb.l = 0; lb.r = SCREEN_W; lb.t = cr_t > 16 ? (cr_t - 16) & ~7u : 0; lb.b = cr_t + cr_h + 16; if (lb.b > SCREEN_H) lb.b = SCREEN_H; } }
         struct crect in = crect_and(up, lb);
         if (in.l != up.l || in.t != up.t || in.r != up.r || in.b != up.b) { td_add(x, y, w, h); type_line_defers++; }   /* some of it is off the line: painted at the pause */
         if (crect_empty(in)) return kb_owed ? kb_send(t) : 0;   /* nothing on the line: the keys' band if any, the rest waits */
@@ -579,7 +591,7 @@ static void write_str(const char *path, const char *v);
 static int cfg_touch_sleep = 1, touch_slept = 0; static long touch_sleeps = 0;
 #define TP_WAKEUP "/sys/bus/i2c/devices/2-0055/power/wakeup"
 static void touch_sleep(int on) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     if (on) { if (touch_slept) return; write_str("/sys/bus/i2c/devices/2-0055/stylus_enable", "0"); write_str(TP_WAKEUP, "disabled"); touch_slept = 1; touch_sleeps++; }
     else { write_str(TP_WAKEUP, "enabled"); write_str("/sys/bus/i2c/devices/2-0055/stylus_enable", "1"); touch_slept = 0; }
 }
@@ -605,7 +617,7 @@ static int cfg_vol_wake = 0, vol_slept = 0; static long vol_sleeps = 0;
 static int cfg_vol_asleep = 0; static long vol_asleep_drops = 0;   /* key vol_asleep: see btn_event */
 #define KEYS_WAKEUP "/sys/devices/platform/soc/soc:gpio_keys/power/wakeup"
 static void vol_sleep(int on) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     if (on) { if (vol_slept) return; write_str(KEYS_WAKEUP, "disabled"); vol_slept = 1; vol_sleeps++; }
     else { write_str(KEYS_WAKEUP, "enabled"); vol_slept = 0; }
 }
@@ -902,6 +914,7 @@ static int cfg_smart_wait = 1; static long smart_shorts = 0, smart_passes = 0, s
 /* smart_wait: a tier-0 partial judged within 0.6 s of a tap is a tap's transient as often as not (the row's highlight before
    the page it opens): it is held 120 ms and dropped when frames come in that window (the settle paints the real screen);
    otherwise it goes then. The no-op partial of a transient held the panel 0.35 s and the page's clean with it. */
+static double row103_at = 0, row103_last = 0; static int row103_go = 0;   /* Go 10.3 by day: when a tapped row was held; its own send is on the way */
 static double dark_t0_at = 0; static unsigned dark_t0_l, dark_t0_t, dark_t0_w, dark_t0_h;
 static int tap_band_hold(double t, unsigned l, unsigned tp, unsigned w, unsigned h, const char *why); static int live_sending_now = 0;
 static double settle_quiet_used = 0, settle_gate_was = 0; static long settle_drv_holds = 0;
@@ -954,7 +967,8 @@ static int boot_lock_started = 0, boot_lock_shown = 0, boot_rewakes = 0, wake_tr
 static int have_prev;   /* the screencap detector's memory, defined with it far below */
 static void tapcheck_touch_down(void);   /* the tap check's own picture of the screen, taken as the finger lands (defined with the detector) */
 static double page_hold_until = 0, page_look_from = 0;   /* a commanded page turn's hold (page_hold), and the press whose page is still to be seen on the glass (0: none) */
-static double hold_until = 0; static int hold_paint_on_expiry = 0; static int settle_retry = 0; static double late_full_at = 0;   /* one whole-screen partial repaint a second after a transition whose system bars slide in after the first paint */   /* a transient hold that ran out without its release event still paints what is there */   /* short freeze while a transient (stock shade under our gesture) is replaced */
+static double go103_du_at = 0;   /* the Quick Panel went out in DU, every grey of the screen black or white: the next quality paint is the whole screen */
+static double go103_panel_at = 0, go103_panel_asked = 0, go103_wake_t0 = 0; static double hold_until = 0; static int hold_paint_on_expiry = 0; static int settle_retry = 0; static double late_full_at = 0;   /* one whole-screen partial repaint a second after a transition whose system bars slide in after the first paint */   /* a transient hold that ran out without its release event still paints what is there */   /* short freeze while a transient (stock shade under our gesture) is replaced */
 /* look_again (2026-11-11): when refresh_rect refuses a light picture over a dark page of the same app until a second look
    (0.4 s on), the moment that look is due. The settle tries again then whether or not another frame arrives: a page
    that is still after the turn brings none, so the refused page stayed off the panel until the next change (Libby,
@@ -1043,7 +1057,9 @@ static int cfg_pen = 1;                                  /* config pen=0/1: the 
 static int cfg_wave_pen = -1;                            /* config wave_pen=<n>: waveform while writing */
 /* The waveform strokes are drawn with. Default is A2, the fastest mode the panel has: measured
    127 ms against DU's 184 ms, which is 7.8 stroke updates a second instead of 5.1. */
-static int pen_wave(void) { return cfg_wave_pen >= 0 ? cfg_wave_pen : WAVE_A2_REAL; }
+/* Go 10.3 (measured 2026-12-24): request 4 and request 1 both drive 13 frames there, but a second box sent while the first
+   drives is done after 250 ms in 1 and 500-600 ms in 4, so everything fast goes in 1 */
+static int pen_wave(void) { return cfg_wave_pen >= 0 ? cfg_wave_pen : IS_GO103 ? WAVE_A2 : WAVE_A2_REAL; }
 /* Spacing between updates while writing. This must EXCEED the real duration of the pen waveform
    or every stroke collides with the one still being driven and the controller shuts down
    (measured: two stalls in ten seconds of writing with the old 240 ms gate). On the waveform we
@@ -1129,6 +1145,14 @@ static const char *sensor_allow(void) { return IS_PALMA ? "com.bookedos.epdsetti
 /* a restrict (or enable) makes the sensor HAL switch the cover's sensors off while the sensor service still lists them
    as active (2026-11-20, sensors-hal "proximity en=0" at the restrict): E-Ink Settings is told to register them again */
 static const char *sensor_renew(void) { return IS_PALMA ? "; /system/bin/sleep 1; /system/bin/am broadcast -n com.bookedos.epdsettings/.CmdReceiver -a com.bookedos.epdsettings.CMD --es cmd cover_renew" : ""; }
+/* the Go 10.3's pen is "onyx_emp_Wacom I2C Digitizer": known by what it reports, not by its name */
+static int pen_by_keys(int fd) {
+    unsigned char k[KEY_MAX / 8 + 1] = {0}, a[ABS_MAX / 8 + 1] = {0};
+    if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof k), k) < 0 || ioctl(fd, EVIOCGBIT(EV_ABS, sizeof a), a) < 0) return 0;
+    #define HAS(m, b) ((m)[(b) / 8] >> ((b) % 8) & 1)
+    return pen_caps(HAS(a, ABS_X) && HAS(a, ABS_Y), HAS(a, ABS_PRESSURE), HAS(a, ABS_MT_POSITION_X), HAS(k, BTN_TOUCH), HAS(k, BTN_TOOL_PEN) || HAS(k, BTN_TOOL_BRUSH));
+    #undef HAS
+}
 static void keys_open(void) {
     /* the power button (qpnp_pon) and the cover's hall sensor (onyx-hall) both report KEY_POWER */
     DIR *d = opendir("/dev/input"); if (!d) return; struct dirent *e;
@@ -1143,7 +1167,7 @@ static void keys_open(void) {
            cover). gpio-keys too (2026-11-20, the owner: volume up showed Android's volume panel, volume down ours): both
            volume keys go through the Buttons rules as on the Go 7; key 250 (the left button) is read and ignored until
            its actions are ported. */
-        if (!strcmp(name, "qpnp_pon") || !strcmp(name, "onyx-hall") || !strcmp(name, "gpio-keys")) {   /* the Palma: Android keeps every key until its key map is ported (key 250, no cover) */   /* gpio-keys: the volume rocker, re-injected so it can follow the screen orientation */
+        if (!panel_only && (!strcmp(name, "qpnp_pon") || !strcmp(name, "onyx-hall") || !strcmp(name, "gpio-keys"))) {   /* the Palma: Android keeps every key until its key map is ported (key 250, no cover) */   /* gpio-keys: the volume rocker, re-injected so it can follow the screen orientation */
             /* exclusive: Android no longer sees the power button or the cover; the bridge shows
                the sleep screen first and then sleeps/wakes Android itself (Onyx's power manager
                did the same). If the bridge dies the grab ends and Android gets the key back. */
@@ -1151,7 +1175,7 @@ static void keys_open(void) {
             if (!strcmp(name, "onyx-hall")) hall_fd = fd;
             key_fds[n_key_fds++] = fd; fprintf(stderr, "epdbridge: watching %s (%s) grab=%d%s\n", path, name, g, fd == hall_fd ? " [cover]" : "");
         }
-        else if (strstr(name, "pen") && pen_fd < 0 && ({
+        else if ((strstr(name, "pen") || (IS_GO103 && pen_by_keys(fd))) && pen_fd < 0 && ({
                     struct input_absinfo ax, ay;
                     ioctl(fd, EVIOCGABS(ABS_X), &ax) == 0 && ax.maximum > 0 &&
                     ioctl(fd, EVIOCGABS(ABS_Y), &ay) == 0 && ay.maximum > 0 &&
@@ -1172,7 +1196,7 @@ static void keys_open(void) {
             fprintf(stderr, "epdbridge: watching %s (%s) as the stylus, raw %dx%d, not grabbed\n",
                     path, name, pen_max_x, pen_max_y);
         }
-        else if (touch_fd < 0 && !strstr(name, "pen") && ({
+        else if (touch_fd < 0 && fd != pen_fd && !strstr(name, "pen") && ({
                     struct input_absinfo ax, ay;
                     ioctl(fd, EVIOCGABS(ABS_MT_POSITION_X), &ax) == 0 && ax.maximum > 0 &&
                     ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &ay) == 0 && ay.maximum > 0 &&
@@ -1231,7 +1255,14 @@ static double wave_gate(int wave);
    cut_normal is 0 now, so DU is quoted untrimmed. A2 is quoted TRIMMED because the pen window
    raises cut_frame_num to cut_stroke; A2 at cut=0 costs 405 ms, which is why that scoping matters. */
 static int deep_frames(void);
+/* The panel's temperature is not readable by name here; the battery's stands in, plus GO103_TEMP_MARGIN: at 23 C on the battery GC16 took 29 frames, the table's row for 24 C and up. */
+static int panel_temp(void) {
+    static int c = -100; static double at = -1e9; double t = now();
+    if (t - at > 20) { at = t; FILE *f = fopen("/sys/class/power_supply/battery/temp", "r"); int v; c = f && fscanf(f, "%d", &v) == 1 && v > -400 && v < 900 ? v / 10 : -100; if (f) fclose(f); }
+    return c;
+}
 static int wave_ms(int w) {
+    if (IS_GO103) return (int)(go103_frames(w, panel_temp() + GO103_TEMP_MARGIN) * GO103_FRAME_S * 1000);
     switch (w) {
     case WAVE_A2_REAL: return 103;
     case WAVE_A2:      return 184;
@@ -1602,7 +1633,7 @@ static int cfg_sys_greys = 1; static long sys_grey_passes = 0;
    vblank_on=0 puts the kernel's -1 back. Applied at start and whenever the key changes. */
 static int cfg_vblank_on = 1, vblank_applied = -1; static long vblank_writes = 0;
 static void vblank_tick(void) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     if (cfg_vblank_on == vblank_applied) return;
     int fd = open("/sys/module/drm/parameters/vblankoffdelay", O_WRONLY | O_CLOEXEC);
     if (fd < 0) { vblank_applied = cfg_vblank_on; return; }
@@ -2007,6 +2038,17 @@ static double cfg_ink_hover = 1.5;    /* key ink_hover_s (2026-10-17): the extra
    116 ms to 79 ms. The repaint is deferred, never skipped, so the page still ends up correct.
    0 restores the old behaviour for comparison. */
 static int cfg_settle_pen_ms = 350;
+static int cfg_go103_row = 250;   /* key go103_row_ms: how long a tapped row's highlight waits for the page it opens; 0 = drawn at once */
+static int cfg_go103_plane = 1;   /* key go103_plane: 0 = a real screenshot at every settle again */
+#define GO103_PLANE_S 6.0
+static int cfg_go103_page_flash = 0;   /* key go103_page_flash: 1 = our apps' page cleans flash again */
+static int cfg_go103_sleep_pic = 1;   /* key go103_sleep_pic: 0 = the last page stays on the panel asleep */
+static int go103_scr_prop = 0;   /* Android's own screen value is readable: no dumpsys poll for the display (go103_screen_tick) */
+static int cfg_go103_du = 1;   /* key go103_du: 0 = live paints in request 4 again */
+static int cfg_go103_free = 1;   /* key go103_free: 1 = live two-tone paints go by the gate alone (epdctask_status stays 11 for 100 ms and more after the last frame) */
+static int cfg_go103_gate = 115, cfg_go103_hold = 600, cfg_go103_gate_q = 0, cfg_go103_poll = 10;   /* Go 10.3 pacing, ms: keys go103_gate_ms (waves 1 and 4), go103_gate_q_ms (GC16), go103_poll_ms (how often a busy driver is asked again); 0 = from the frame table */
+static double drag_hold_ms(void) { return IS_GO103 ? cfg_go103_hold : 1000; }   /* STOCK_DRAG_HOLD_MS; key go103_hold_ms: the text is sharpened sooner after a scroll */
+static int cfg_go103_flight = 60, cfg_go103_passes = 1;   /* Go 10.3 pen pacing, keys go103_flight_ms and go103_passes: frames are not cut there, so one pass is black enough */
 static int cfg_plot_passes = 2;       /* trimmed passes are grey; a second one right behind the first darkens the ink without waiting for the repaint */
 static unsigned char tile_pass2[TW_MAX * TH_MAX];   /* this tile owes a second pass */
 static unsigned char tile_pass2_spent[TW_MAX * TH_MAX];   /* the second pass for the current ink has been sent */
@@ -2923,6 +2965,11 @@ static void ering_tick(void) { SECT("ering_tick");
         struct ering_slot r = ering->slot[ering_tail % ERING_SLOTS];
         ering_tail++;
         if (ring_turn_hint(r.w, r.h, r.flags)) { turn_hint_at = now(); continue; }   /* a page turn announced (reader_turn_plain); an empty slot, which a daemon without this drops */
+        if (IS_GO103) {   /* apps ask in the upright screen's pixels */
+            unsigned x = r.x, y = r.y, w = r.w, h = r.h;
+            if (!natural_to_panel(&x, &y, &w, &h, SCREEN_W, SCREEN_H)) { ering_bad++; continue; }
+            r.x = x; r.y = y; r.w = w; r.h = h;
+        }
         if (!r.w || !r.h || r.x >= SCREEN_W || r.y >= SCREEN_H) { ering_bad++; continue; }
         int x1 = r.x + r.w - 1, y1 = r.y + r.h - 1;
         if (x1 > SCREEN_W - 1) x1 = SCREEN_W - 1; if (y1 > SCREEN_H - 1) y1 = SCREEN_H - 1;
@@ -2996,6 +3043,15 @@ static long dc_runs = 0, dc_aborts = 0, dc_pixels = 0;   /* pen_stats */
 /* ring_picture: the app's picture for the request in flight, painted into the plane over the box; 1 when it was, 0 when
    there is none (the file missing, stale or malformed: the request then takes the compositor's picture as before) */
 /* dry_pic: the app's finished stroke for the dry box, painted into the plane; 1 when it was */
+static int app_pic_ok(const unsigned char *m, size_t len, unsigned l, unsigned t, unsigned w, unsigned h) {
+    if (!IS_GO103) return ring_pic_header_ok(m, len, l, t, w, h, SCREEN_W, SCREEN_H);
+    return t + h <= (unsigned)SCREEN_H && ring_pic_header_ok(m, len, SCREEN_H - t - h, l, h, w, SCREEN_H, SCREEN_W);
+}
+static void app_pic_put(const unsigned char *px, unsigned l, unsigned t, unsigned w, unsigned h) {
+    unsigned char *dst = fb_map + (size_t)t * fb_pitch + (size_t)l * 4;
+    if (IS_GO103) { pic_turn(px, w, h, dst, fb_pitch); return; }
+    for (unsigned y = 0; y < h; y++) memcpy(dst + (size_t)y * fb_pitch, px + (size_t)y * w * 4, (size_t)w * 4);
+}
 static int dry_pic_paint(void) {
     char path[256]; if (!pkg_file(path, sizeof path, fg_pkg, "epd_dry")) return 0;
     int fd = open(path, O_RDONLY | O_CLOEXEC); if (fd < 0) return 0;
@@ -3003,11 +3059,11 @@ static int dry_pic_paint(void) {
     unsigned w = dry_r - dry_l + 1, h = dry_b - dry_t + 1;
     unsigned char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0); close(fd);
     if (m == MAP_FAILED) { unlink(path); dry_pic_bad++; return 0; }
-    int ok = ring_pic_header_ok(m, (size_t)st.st_size, dry_l, dry_t, w, h, SCREEN_W, SCREEN_H) && fb_map && fb_writable && plot_fb()
+    int ok = app_pic_ok(m, (size_t)st.st_size, dry_l, dry_t, w, h) && fb_map && fb_writable && plot_fb()
              && (unsigned)dry_l + w <= fb_w && (unsigned)dry_t + h <= fb_h;
     if (ok) {
         fb_sync(1, 1);
-        for (unsigned y = 0; y < h; y++) memcpy(fb_map + (size_t)(dry_t + y) * fb_pitch + (size_t)dry_l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4);
+        app_pic_put(m + 16, dry_l, dry_t, w, h);
         cache_flush_inval(fb_map + (size_t)dry_t * fb_pitch, (size_t)h * fb_pitch);
         fb_sync(0, 1);
         dry_pics++;
@@ -3023,11 +3079,11 @@ static int ring_pic_paint(void) {
     unsigned w = qreq_r - qreq_l + 1, h = qreq_b - qreq_t + 1;
     unsigned char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0); close(fd);
     if (m == MAP_FAILED) { unlink(path); ring_pic_bad++; return 0; }
-    int ok = ring_pic_header_ok(m, (size_t)st.st_size, qreq_l, qreq_t, w, h, SCREEN_W, SCREEN_H) && fb_map && fb_writable && plot_fb()
+    int ok = app_pic_ok(m, (size_t)st.st_size, qreq_l, qreq_t, w, h) && fb_map && fb_writable && plot_fb()
              && (unsigned)qreq_l + w <= fb_w && (unsigned)qreq_t + h <= fb_h;
     if (ok) {
         fb_sync(1, 1);
-        for (unsigned y = 0; y < h; y++) memcpy(fb_map + (size_t)(qreq_t + y) * fb_pitch + (size_t)qreq_l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4);
+        app_pic_put(m + 16, qreq_l, qreq_t, w, h);
         cache_flush_inval(fb_map + (size_t)qreq_t * fb_pitch, (size_t)h * fb_pitch);
         fb_sync(0, 1);
         ring_pics++;
@@ -3049,11 +3105,11 @@ static int dc_pic_paint(void) {
     unsigned l = (unsigned)dc_l, tp = (unsigned)dc_t, w = (unsigned)(dc_r - dc_l + 1), h = (unsigned)(dc_b - dc_t + 1);
     unsigned char *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, fd, 0); close(fd);
     if (m == MAP_FAILED) { unlink(path); return 0; }
-    int ok = ring_pic_header_ok(m, (size_t)st.st_size, l, tp, w, h, SCREEN_W, SCREEN_H) && fb_map && fb_writable && plot_fb()
+    int ok = app_pic_ok(m, (size_t)st.st_size, l, tp, w, h) && fb_map && fb_writable && plot_fb()
              && l + w <= fb_w && tp + h <= fb_h;
     if (ok) {
         fb_sync(1, 1);
-        for (unsigned y = 0; y < h; y++) memcpy(fb_map + (size_t)(tp + y) * fb_pitch + (size_t)l * 4, m + 16 + (size_t)y * w * 4, (size_t)w * 4);
+        app_pic_put(m + 16, l, tp, w, h);
         cache_flush_inval(fb_map + (size_t)tp * fb_pitch, (size_t)h * fb_pitch);
         fb_sync(0, 1);
     }
@@ -3116,7 +3172,7 @@ static void ering_quality_tick(double t) { SECT("ering_quality_tick");
            goes as soon as the panel is free. */
         if (cfg_ring_ready && qreq_ready && !changed) { changed = 1; ring_ready_sends++; }
         if (!changed && !qreq_kicked && __atomic_load_n(&qcap_state, __ATOMIC_ACQUIRE) == -1) { qreq_kicked = 1; __atomic_store_n(&qcap_state, 0, __ATOMIC_RELEASE); }
-        if (!changed && !qreq_kicked && t - qreq_at < 1.5) return;   /* the picture is on its way, or the plane may still change */
+        if (!changed && !qreq_kicked && t - qreq_at < (IS_GO103 ? 0.35 : 1.5)) return;   /* the picture is on its way, or the plane may still change */
         if (!changed && t - qreq_at >= 0.3 && !qreq_kicked) {
             /* no capture was started (rotation, keyguard): the old way, a screencap through the settle's detector */
             int fs = force_sc; force_sc = 1; int d2 = detect_region(); force_sc = fs; (void)d2;
@@ -3129,7 +3185,7 @@ static void ering_quality_tick(double t) { SECT("ering_quality_tick");
            dark clean or a settle re-send driving at the open, the sheet's frame sat out for seconds; with the panel
            quiet it landed in 0.65 s). So while the request waits, everything else stands aside (the dark clean and
            the settle check qreq_l) and nothing is sent until the plane shows the frame, 1.5 s at most. */
-        if (!changed && t - qreq_at < 1.5) return;
+        if (!changed && t - qreq_at < (IS_GO103 ? 0.35 : 1.5)) return;   /* Go 10.3: the plane is the screenshot's equal, nothing to wait for */
     }
     /* dc_over_fast, the light side: the app's flash-clean with its own picture of the box goes over the lasso's queued fast
        tiles the same way (light lasso lift 0.65..0.99 s, 2026-11-14) */
@@ -3185,6 +3241,9 @@ static void ering_quality_tick(double t) { SECT("ering_quality_tick");
            white ghosts on a black page; the dark table's full update clears the two-tone ghost there (an undo, a redraw) */
         if (pad_ink_white && gld16_loaded()) { wave = cfg_dark_req; full = cfg_dark_full; }   /* pad_ink_white drops with the claim */
     }
+    /* Go 10.3: opening a note and coming back to the list asked for a deep clean and got two full flashes, 1.5 s late (the
+       owner, 2026-12-24). A large one goes once, as a partial; an erased spot keeps its small full pass, its residue needs it. */
+    if (IS_GO103 && !cfg_go103_page_flash && qreq_full && qreq_wave == WAVE_GC16 && (long)w * h >= (long)SCREEN_W * SCREEN_H / 4) { wave = WAVE_GC16; full = 0; }
     int bypass = through && t < hold_until; if (bypass) { hold_bypass = 1; pic_hold_throughs++; }
     /* app_light: the app's CLEAN sized to the change (see cfg_app_light) */
     int app_tier = -1; unsigned bl_ = l, bt_ = tp, bw_ = w, bh_ = h;
@@ -3319,6 +3378,7 @@ static void pad_rect_tick(double t) {
     if (fstat(fileno(f), &st) == 0 && time(NULL) - st.st_mtime > 30) { fclose(f); if (pad_l >= 0) fprintf(stderr, "epdbridge: pad_rect is stale (%ld s), ignoring it\n", (long)(time(NULL) - st.st_mtime)); pad_l = -1; pad_owner[0] = 0; pad_ink_white = 0; unlink(PAD_RECT_FILE); return; }
     int l, tp, r, b, w = -1, p = -1, tlo = 255, thi = 255, white = 0;
     int n = fscanf(f, "%d %d %d %d %d %d %d %d %d", &l, &tp, &r, &b, &w, &p, &tlo, &thi, &white);
+    if (IS_GO103 && n >= 4 && r > l && b > tp) { int pl = tp, pt = SCREEN_H - r, pr = b, pb = SCREEN_H - l; l = pl; tp = pt; r = pr; b = pb; }   /* the upright screen's pixels */
     if (n >= 4 && r > l && b > tp) {
         /* Two optional fields after the rectangle: the wet nib's half-width in panel pixels (1..12)
            and whether it follows pressure (1) or is one width (0). The notes app sends the brush's
@@ -3357,7 +3417,7 @@ static int plot_allowed_at(int x, int y) {
    updates. It is global, so it is raised only while a stroke is being plotted and put back
    before anything else is drawn, so the quality passes keep every frame. */
 static void cut_set(int n) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     if (n == cut_now) return;
     int fd = open("/sys/class/sepdc/debug/cut_frame_num", O_WRONLY | O_CLOEXEC);
     if (fd < 0) return;
@@ -3530,6 +3590,7 @@ static int pen_tick(double t) {
                clear pen_down would cut strokes in half. BTN_TOUCH is the only authority on
                contact; the two second watchdog covers a pen that dies mid stroke. */
             case BTN_TOOL_PEN:
+            case BTN_TOOL_BRUSH:   /* the Go 10.3's name for the same thing */
                 pen_hover = ev.value; changed = 1;
                 /* The pen is in range 73 to 577 ms before it touches down (measured), so do the
                    one-off work here instead of on the first mark: map the scanout buffer and
@@ -3547,7 +3608,7 @@ static int pen_tick(double t) {
             case BTN_STYLUS2:
                 /* barrel button: an erase for the app, so no ink from us and no held copy */
                 if (ev.value && !pen_side) { ink_mask_clear(); dbg_side++; }
-                pen_side = ev.value; changed = 1; break;
+                pen_side = side_buttons(pen_side, ev.code == BTN_STYLUS2, ev.value); changed = 1; break;
             default: break;
             }
         } else if (ev.type == EV_SYN && pen_down) {
@@ -3723,6 +3784,7 @@ static void off_theme_note(int night) {
     const char *want = night ? "dark\n" : "light\n"; char have[16] = "";
     int fd = open(OFF_THEME_FILE, O_RDONLY | O_CLOEXEC); if (fd >= 0) { ssize_t r = read(fd, have, sizeof have - 1); if (r > 0) have[r] = 0; close(fd); }
     if (!strcmp(have, want)) return;
+    if (panel_only) return;
     mkdir("/metadata/booxos", 0755);
     fd = open(OFF_THEME_FILE ".new", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) { fprintf(stderr, "epdbridge: off picture theme: cannot write %s: %s\n", OFF_THEME_FILE, strerror(errno)); return; }
@@ -3798,6 +3860,7 @@ static int off_expected(void) {
     if (inv) for (size_t i = 0; i < (size_t)SCREEN_W * SCREEN_H; i++) pgm_px[i] = 255 - pgm_px[i];
     pgm_px_ok = 1;
     off_log("power off: the %s picture (%s), %s", user ? "user's" : "built-in", light ? "light" : "dark", inv ? "inverted for the theme" : "as it is");
+    if (panel_only) return 0;
     mkdir("/metadata/booxos", 0755);
     FILE *f = fopen(OFF_SAVED_PGM ".new", "wb");
     if (f) {
@@ -3941,7 +4004,7 @@ static void events_tick(double t) {
             if (c != '\n') break;   /* its end not written yet */
             events_pos = ftell(f); fprintf(stderr, "epdbridge: an event line over %d bytes skipped\n", (int)sizeof line - 1); continue;
         }
-        *nl = 0; events_pos = ftell(f); if (events_seen <= 0) __atomic_store_n(&poll_scr_want, 1, __ATOMIC_RELEASE); events_seen = t; if (!strstr(line, "HEARTBEAT")) ev_real_at = t; handle_event(line); }
+        *nl = 0; events_pos = ftell(f); if (events_seen <= 0) __atomic_store_n(&poll_scr_want, 1, __ATOMIC_RELEASE); if (!IS_GO103 || events_seen > 0 || strstr(line, " HEARTBEAT") || strstr(line, " SERVICE_UP")) events_seen = t;   /* Go 10.3: only the helper's own words say it is there; a page's single event stopped the polls without it */ if (!strstr(line, "HEARTBEAT")) ev_real_at = t; handle_event(line); }
     fclose(f);
 }
 static int sleep_shown = 0;
@@ -4350,7 +4413,7 @@ static int stock_in_drag = 0;     /* HD/Regal inside the drag window at the last
 static double stock_lift_at;   /* defined with touch_end */
 static int stock_window_open(double t) {   /* the drag window: a finger dragging, or 1 s after the last changed frame, ending 3 s after the lift at most (R9.6) */
     if (t_down && t_moved) return 1;
-    return stock_drag_frame_at > 0 && t - stock_drag_frame_at < STOCK_DRAG_HOLD_MS / 1000.0 && stock_lift_at > 0 && t - stock_lift_at < 3.0;
+    return stock_drag_frame_at > 0 && t - stock_drag_frame_at < drag_hold_ms() / 1000.0 && stock_lift_at > 0 && t - stock_lift_at < 3.0;
 }
 static int stock_union_full = 0;  /* a live frame of this stream was cut by the supply (sc_tick): the union goes out in full mode */
 static double stock_gate_floor;   /* the end of a promoted tap clean's gate: busy_until is raised to it every loop (R14.1) */
@@ -4475,7 +4538,7 @@ static void stock_pin(void) {
     anim_assist = 0;                           /* no animation assist: stock paints a moving window only in Speed or while dragging */
     a2_full = 0;                               /* no residue clean after a long two-tone run: Speed has none in 4.3.1 */
     burst_ms = 0;                              /* no pacing of live frames beyond the panel's own busy gate */
-    cfg_type_wave = 0;                         /* typing paints like any other change */
+    cfg_type_wave = IS_GO103 ? WAVE_A2 : 0;    /* typing paints like any other change; the Go 10.3 has no waveform 255 yet (sent as GC16, 0.5 s a key), so its keys go in DU */
     cfg_clean_after_ime = 0;                   /* no clean after the keyboard goes (4.3.1 has none) */
     stock_pinned = 1;
     want_clean = 0;                            /* an experimental clean queued before stock took over is not stock's (an explicit Clean is want_full) */
@@ -4498,7 +4561,7 @@ static void stock_on_release(const char *why) {
     stock_releases++;
     int before = stock_marks;
     stock_marks = stock_release(&stock_taps, stock_marks, cfg_stock_gc_taps, stock_cur);
-    if (stock_cur == STOCK_REGAL && stock_regal16 && ebc >= 0) {   /* every Regal release, as 4.3.1; the full clean that may be due next still wins the record */
+    if (stock_cur == STOCK_REGAL && stock_regal16 && ebc >= 0 && !IS_GO103) {   /* every Regal release, as 4.3.1; the full clean that may be due next still wins the record */
         int one = 1; if (ioctl(ebc, 0x700a, &one) == 0) stock_regal_ioctls++;
     }
     if (verbose && stock_marks != before) fprintf(stderr, "epdbridge: stock: %s, taps %d, next settle %s\n", why, stock_taps,
@@ -4808,6 +4871,18 @@ static void parse_conf(const char *path) {
         else if (!strcmp(k, "wipe_min")) cfg_wipe_min = atol(v);
         else if (!strcmp(k, "ink_hover_s")) { cfg_ink_hover = atof(v); if (cfg_ink_hover < 0) cfg_ink_hover = 0; if (cfg_ink_hover > 5) cfg_ink_hover = 5; }
         else if (!strcmp(k, "ink_settle_s")) { cfg_ink_settle = atof(v); if (cfg_ink_settle < 0.3) cfg_ink_settle = 0.3; if (cfg_ink_settle > 10) cfg_ink_settle = 10; }
+        else if (!strcmp(k, "go103_gate_ms")) { cfg_go103_gate = atoi(v); if (cfg_go103_gate < 0 || cfg_go103_gate > 1000) cfg_go103_gate = 0; }
+        else if (!strcmp(k, "go103_gate_q_ms")) { cfg_go103_gate_q = atoi(v); if (cfg_go103_gate_q < 0 || cfg_go103_gate_q > 2000) cfg_go103_gate_q = 0; }
+        else if (!strcmp(k, "go103_poll_ms")) { cfg_go103_poll = atoi(v); if (cfg_go103_poll < 5) cfg_go103_poll = 5; if (cfg_go103_poll > 40) cfg_go103_poll = 40; }
+        else if (!strcmp(k, "go103_hold_ms")) { cfg_go103_hold = atoi(v); if (cfg_go103_hold < 100 || cfg_go103_hold > 1000) cfg_go103_hold = 1000; }
+        else if (!strcmp(k, "go103_row_ms")) { cfg_go103_row = atoi(v); if (cfg_go103_row < 0 || cfg_go103_row > 1000) cfg_go103_row = 0; }
+        else if (!strcmp(k, "go103_plane")) cfg_go103_plane = atoi(v) != 0;
+        else if (!strcmp(k, "go103_page_flash")) cfg_go103_page_flash = atoi(v) != 0;
+        else if (!strcmp(k, "go103_sleep_pic")) cfg_go103_sleep_pic = atoi(v) != 0;
+        else if (!strcmp(k, "go103_du")) cfg_go103_du = atoi(v) != 0;
+        else if (!strcmp(k, "go103_free")) cfg_go103_free = atoi(v) != 0;
+        else if (!strcmp(k, "go103_flight_ms")) { cfg_go103_flight = atoi(v); if (cfg_go103_flight < 0) cfg_go103_flight = 0; if (cfg_go103_flight > 400) cfg_go103_flight = 400; }
+        else if (!strcmp(k, "go103_passes")) { cfg_go103_passes = atoi(v); if (cfg_go103_passes < 1) cfg_go103_passes = 1; if (cfg_go103_passes > 3) cfg_go103_passes = 3; }
         else if (!strcmp(k, "plot_passes")) { cfg_plot_passes = atoi(v); if (cfg_plot_passes < 1) cfg_plot_passes = 1; if (cfg_plot_passes > 3) cfg_plot_passes = 3; }
         else if (!strcmp(k, "cut_normal")) { cfg_cut_normal = atoi(v); if (cfg_cut_normal < 0) cfg_cut_normal = 0; if (cfg_cut_normal > 8) cfg_cut_normal = 8; }
         else if (!strcmp(k, "ink_w")) { ink_w = atoi(v); if (ink_w < 1) ink_w = 1; if (ink_w > 12) ink_w = 12; }
@@ -4894,6 +4969,7 @@ static void owned_apply(void) {
         full_every = -1; idle_clean_s = 0; cfg_bold = 0; cfg_contrast = 0; cfg_wave_pen = -1;
         cfg_cut_stroke = 5; cfg_cut_normal = 0; ink_w = 3; cfg_ink_aa = 1; cfg_ink_press = 1; cfg_flight_ms = -1; pen_gate_ms = 160;
         settle_ms = 180; burst_ms = 150; cfg_settle_pen_ms = 350; cfg_plot_passes = 2; cfg_ink_min_ms = 11; cfg_nib_round = 1; anim_assist = 0;
+        if (IS_GO103) { cfg_flight_ms = cfg_go103_flight; cfg_plot_passes = cfg_go103_passes; }
         cfg_pen = 1; cfg_ink = 1; a2_full = 0; cfg_clean_after_ime = 0;
         if (!owned_lock) fprintf(stderr, "epdbridge: %s owns its panel treatment: refresh, waveform and pen settings pinned\n", fg_pkg);
         owned_lock = 1;
@@ -4958,7 +5034,7 @@ static void load_conf(void) {
     cfg_engine_mode = ENG_OBSERVE; cfg_engine_goal = GOAL_AUTO; cfg_engine_mod_classify = cfg_engine_mod_ghost = cfg_engine_mod_profiles = cfg_engine_mod_adapt = 1; cfg_engine_reset = 0; n_eng_apps = 0; n_light_apps = 0; cfg_light_edit[0] = 0;   /* a removed key means the default */
     cfg_wet_tone = 1;   /* a removed key means the default, dots (wet_tone=0 for solid wet lines) */
     if (!abox_ev) cfg_anim_pkg[0] = 0; cfg_anim_full = 0; cfg_anim_glow = 0; cfg_anim_strip = 4;   /* anim_box and anim_full: off unless their keys are there */
-    cfg_dark_clean = 1; cfg_dry_ms = 300; cfg_dry_full = 0; cfg_pen_clean = 0; cfg_dark_sys = 0; cfg_dark_greys = 0; cfg_reader_turn_plain = 1; cfg_reader_btn_pref = 1; cfg_off_follow = 1; cfg_icon_refresh = 1; cfg_icon_refresh_keep = 1; cfg_light_sys = 1; cfg_light_clean = 1; cfg_light_one_deep = 1; cfg_dc_rebase = 1; cfg_pic_hold = 1; cfg_box_aside = 1; cfg_box_ink = 1; cfg_clean_ink = 1; cfg_sleep_twice = 1; cfg_sleep_note = 1; cfg_pen_pause_full = 1; cfg_app_second = 1; cfg_app_reset = 1; cfg_cut_full = 1; cfg_second_fast = 1; cfg_full_absorb = 1; cfg_clean_tiers = 1; cfg_pre_wipe = 1; cfg_box_flash = 1; cfg_light_all = 1; cfg_flash_changed = 0; cfg_ink_fast = 1; cfg_light_fast = 1; cfg_deep_cut = 0; cfg_home_shade_fix = 1; cfg_launcher_drag = 1; cfg_ld_clip = 1; cfg_ld_regal = 1; cfg_app_light = 1; cfg_dark_tiers = 1; cfg_dark_fast = 1; cfg_dark_wipe = 0; cfg_dark_gate = 1; cfg_dark_early = 1; cfg_dark_early_cut = 3; cfg_light_early = 1; cfg_dark_tail = 1; cfg_dark_settle_ms = 60; cfg_dark_dirty_ms = 350; cfg_smart_wait = 1; cfg_tier_quiet = 4000; cfg_tier_one = 1000000; cfg_app_tier_one = 40000; cfg_wipe_min = 20000; cfg_app_greys = 1; cfg_leave_clean = 1; cfg_live_trace = 0; cfg_early_cap = 1; cfg_ring_picture = 1;
+    cfg_dark_clean = 1; cfg_dry_ms = 300; cfg_dry_full = 0; cfg_pen_clean = 0; cfg_dark_sys = 0; cfg_dark_greys = 0; cfg_reader_turn_plain = 1; cfg_reader_btn_pref = 1; cfg_off_follow = 1; cfg_icon_refresh = 1; cfg_icon_refresh_keep = 1; cfg_light_sys = 1; cfg_light_clean = 1; cfg_light_one_deep = 1; cfg_dc_rebase = 1; cfg_pic_hold = 1; cfg_box_aside = 1; cfg_box_ink = 1; cfg_clean_ink = 1; cfg_sleep_twice = 1; cfg_sleep_note = 1; cfg_pen_pause_full = !IS_GO103; cfg_app_second = 1; cfg_app_reset = 1; cfg_cut_full = 1; cfg_second_fast = 1; cfg_full_absorb = 1; cfg_clean_tiers = 1; cfg_pre_wipe = 1; cfg_box_flash = 1; cfg_light_all = 1; cfg_flash_changed = 0; cfg_ink_fast = 1; cfg_light_fast = 1; cfg_deep_cut = 0; cfg_home_shade_fix = 1; cfg_launcher_drag = 1; cfg_ld_clip = 1; cfg_ld_regal = 1; cfg_app_light = 1; cfg_dark_tiers = 1; cfg_dark_fast = 1; cfg_dark_wipe = 0; cfg_dark_gate = 1; cfg_dark_early = 1; cfg_dark_early_cut = 3; cfg_light_early = 1; cfg_dark_tail = 1; cfg_dark_settle_ms = 60; cfg_dark_dirty_ms = 350; cfg_smart_wait = 1; cfg_tier_quiet = 4000; cfg_tier_one = 1000000; cfg_app_tier_one = 40000; cfg_wipe_min = 20000; cfg_app_greys = 1; cfg_leave_clean = 1; cfg_live_trace = 0; cfg_early_cap = 1; cfg_ring_picture = 1;
     cfg_page_narrow = 1; cfg_phantom_skip = 1; cfg_sc_recheck = 1; cfg_probe_slow = 1; cfg_status_share = 1; cfg_idle_ms = 40; cfg_ring_ready = 1; cfg_off_quick = 1;   /* a removed key means the default: the rules of 2026-10-02 */
     sleep_keys_seen = 0;   /* the sleep timers' keys and wake_clean go back to their defaults too, but after the files are read (below) */
     cfg_charger_path[0] = 0;   /* the test hook too: its line removed, the power_supply nodes again (2026-10-07) */
@@ -4984,7 +5060,7 @@ static void load_conf(void) {
     if (!(sleep_keys_seen & 512)) cfg_pattern_live = 1;
     /* the Palma has no DEEP_GC: wave 12 goes out as GC16 (ebc_send), so light_sys's second pass would only repeat the
        first one, a second whole-screen flash for nothing */
-    if (IS_PALMA && cfg_light_clean > 1) cfg_light_clean = 1;
+    if (!IS_GO7 && cfg_light_clean > 1) cfg_light_clean = 1;
     if (cfg_send_trace && send_trace_fd < 0) { send_trace_fd = open(SEND_TRACE, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644); fprintf(stderr, "epdbridge: send trace %s\n", send_trace_fd >= 0 ? "on, " SEND_TRACE : strerror(errno)); }
     else if (!cfg_send_trace && send_trace_fd >= 0) { int fd = send_trace_fd; send_trace_fd = -1; close(fd); fprintf(stderr, "epdbridge: send trace off\n"); }
     if (cfg_adb_root != prev_adb_root) adb_root_tries = 0;
@@ -5108,7 +5184,7 @@ static void secure_tick(double t) {
    qs_click_start drop theirs. */
 static int close_all_busy = 0;
 static void *close_all_thread(void *arg) {
-    (void)arg;
+    (void)arg; go103_pass = IS_GO103;
     int ids[96], n = 0;
     FILE *f = popen("/system/bin/dumpsys activity recents 2>/dev/null", "r");
     if (f) {
@@ -5201,7 +5277,25 @@ static void reading_tick(double t) {
 }
 
 static void cover_decide(double t, int opened);
+/* Go 10.3: Android does these itself */
+static void go103_action(const char *ev) {
+    const char *c = !strncmp(ev, "OPEN_SHADE", 10) ? "/system/bin/cmd statusbar expand-notifications" : !strncmp(ev, "SLEEP_REQUEST", 13) ? "/system/bin/input keyevent KEYCODE_SLEEP"
+                  : !strncmp(ev, "REBOOT", 6) ? "/system/bin/svc power reboot" : !strncmp(ev, "POWER_OFF", 9) ? "/system/bin/svc power shutdown" : NULL;
+    if (!c) return;
+    char run[128]; snprintf(run, sizeof run, "%s >/dev/null 2>&1 &", c); go103_pass = 1; int rc = system(run); go103_pass = 0;
+    fprintf(stderr, "epdbridge: %s -> Android (rc %d)\n", ev, rc);
+}
+static void handle_event_any(const char *line);
 static void handle_event(const char *line) {
+    if (IS_GO103 && panel_only) {
+        const char *sp = strchr(line, ' '), *ev = sp ? sp + 1 : line; int k = go103_event_kind(ev);
+        if (k == 0) return;
+        if (k == 2) { go103_action(ev); return; }
+        go103_pass = k == 3;
+    }
+    handle_event_any(line); go103_pass = 0;
+}
+static void handle_event_any(const char *line) {
     /* "<ms> WORD ..." lines from the app's accessibility service */
     const char *sp = strchr(line, ' '); const char *ev = sp ? sp + 1 : line;
     const char *kg = strstr(ev, "keyguard="); int kgv = kg ? atoi(kg + 9) : -1;
@@ -5330,6 +5424,9 @@ static void handle_event(const char *line) {
              Rolling this daemon back: run `cmd window fixed-to-user-rotation default` too. */
         else if (!strcmp(what, "rotation")) snprintf(cmd, sizeof cmd, on ? "/system/bin/dumpsys sensorservice enable; /system/bin/cmd window fixed-to-user-rotation default; /system/bin/cmd window user-rotation free"   /* sensors back FIRST: the window manager registers its orientation listener at "free" */ : "/system/bin/cmd window user-rotation lock; /system/bin/cmd window fixed-to-user-rotation enabled; /system/bin/dumpsys sensorservice enable; /system/bin/dumpsys sensorservice restrict %s%s", sensor_allow(), sensor_renew());   /* enable first: "restrict" only acts from NORMAL; while already RESTRICTED it is ignored and the old allow-list stays (measured 2026-09-22) */
         else if (!strcmp(what, "rotate")) snprintf(cmd, sizeof cmd, "/system/bin/cmd window user-rotation lock %d; /system/bin/cmd window fixed-to-user-rotation enabled; /system/bin/dumpsys sensorservice enable; /system/bin/dumpsys sensorservice restrict %s%s", on & 3, sensor_allow(), sensor_renew());
+        /* Go 10.3: the plain lock only. "fixed-to-user-rotation" and the sensor restriction outlive this program, and nothing there undoes them */
+        if (IS_GO103 && !strcmp(what, "rotation")) snprintf(cmd, sizeof cmd, "/system/bin/cmd window user-rotation %s", on ? "free" : "lock");
+        if (IS_GO103 && !strcmp(what, "rotate")) snprintf(cmd, sizeof cmd, "/system/bin/cmd window user-rotation lock %d", on & 3);
         if (cmd[0] && (!strcmp(what, "rotation") || !strcmp(what, "rotate"))) {
             /* rotation commands run in order and synchronously (fast; capped at 6 s) so two quick
                taps cannot race each other, and the exit status is logged */
@@ -5380,7 +5477,7 @@ static void handle_event(const char *line) {
         unsigned l, t, r, b; char apkg[128] = "";
         int an = sscanf(ev + 9, "%u %u %u %u %127s", &l, &t, &r, &b, apkg);
         if (an >= 4 && l < r && t < b) {
-            unsigned W = IS_PALMA ? (unsigned)SCREEN_H : (unsigned)SCREEN_W, H = IS_PALMA ? (unsigned)SCREEN_W : (unsigned)SCREEN_H;   /* the screen in portrait */
+            unsigned W = LANDSCAPE_PANEL ? (unsigned)SCREEN_H : (unsigned)SCREEN_W, H = LANDSCAPE_PANEL ? (unsigned)SCREEN_W : (unsigned)SCREEN_H;   /* the screen in portrait */
             if (r > W) r = W; if (b > H) b = H;
             unsigned pl, pt, pw, ph;
             switch (PANEL_ROT) {   /* UI (x, y) -> panel: 0 x,y; 1 W-1-y,x; 2 W-1-x,H-1-y; 3 y,H-1-x (the Palma's portrait) */
@@ -5441,8 +5538,9 @@ static void handle_event(const char *line) {
                a page already up: every repeat swipe froze the panel again ("quick settings locks up"). */
             want_full = 1; dirty = 1; fprintf(stderr, "epdbridge: quick panel already up, repainting it\n");
         } else {
-            hold_until = now() + 1.2; hold_paint_on_expiry = 1;
-            { char cmd[512]; snprintf(cmd, sizeof cmd, "/system/bin/cmd statusbar collapse >/dev/null 2>&1; /system/bin/am start -n com.bookedos.epdsettings/.QuickPanelActivity%s%s >/dev/null 2>&1 &", over_pkg_arg()[0] ? " --es pkg " : "", over_pkg_arg()); system(cmd); }   /* the app it opens over (R3.2) */
+            hold_until = now() + 1.2; hold_paint_on_expiry = 1; go103_panel_asked = now();
+            if (!strstr(ev, " started")) { char cmd[512];   /* Go 10.3: the helper has started it itself */
+              snprintf(cmd, sizeof cmd, "/system/bin/cmd statusbar collapse >/dev/null 2>&1; /system/bin/am start -n com.bookedos.epdsettings/.QuickPanelActivity%s%s >/dev/null 2>&1 &", over_pkg_arg()[0] ? " --es pkg " : "", over_pkg_arg()); system(cmd); }   /* the app it opens over (R3.2) */
             if (shade_open) { shade_open = 0; system("/system/bin/cmd statusbar send-disable-flag statusbar-expansion quick-settings >/dev/null 2>&1 &"); }
             fprintf(stderr, "epdbridge: quick panel\n");
         }
@@ -5501,7 +5599,7 @@ static void handle_event(const char *line) {
             int adj = strstr(cls, "QuickAdjustActivity") != NULL; if (adj != adjust_mode) { adjust_mode = adj; btn_log(adj ? "quick adjustments open: buttons are its up/down" : "quick adjustments closed: buttons back to their mapping"); }
             state_write();
         }
-        if (kgv == 1 && !in_keyguard && wake_at == 0 && !sleeping && sleep_stage == 0) {
+        if (!IS_GO103 && kgv == 1 && !in_keyguard && wake_at == 0 && !sleeping && sleep_stage == 0) {
             /* Android locked on its own (its screen timeout): freeze now so its keyguard never
                reaches the panel; the next wake goes through our lock screen */
             in_keyguard = 1; sleeping = 1; apply_mode(fg_mode); fprintf(stderr, "epdbridge: android locked on its own, panel frozen\n"); return;
@@ -5515,7 +5613,7 @@ static void handle_event(const char *line) {
            partial rewrites every changed pixel and leaves none. So apply the same "nothing to clean"
            test the app-switch clean already uses, and otherwise just mark the frame dirty and let the
            ordinary settled path paint the panel with no flash at all. */
-        if (strstr(ev, "QuickPanelActivity") && hold_until > 0) { hold_until = 0; hold_paint_on_expiry = 0; pending = 0; if (a2_ghost || gx0 >= 0) want_full = 1; else dirty = 1; }   /* our panel is up: draw it once, and flash only if there is residue to clear */
+        if (strstr(ev, "QuickPanelActivity") && hold_until > 0 && go103_wake_t0 <= 0) { if (IS_GO103) go103_panel_at = now(); hold_until = 0; hold_paint_on_expiry = 0; pending = 0; if (a2_ghost || gx0 >= 0) want_full = 1; else dirty = 1; }   /* our panel is up: draw it once, and flash only if there is residue to clear */
         if (shade_open && strcmp(pkg, "com.android.systemui") != 0) { shade_open = 0; system("/system/bin/cmd statusbar send-disable-flag statusbar-expansion quick-settings >/dev/null 2>&1 &"); }   /* shade closed: block the stock gesture again */
         {   /* light_sys: SystemUI's window in front (the shade, quick settings); its going cleans the screen under it */
             int su = !strcmp(pkg, "com.android.systemui") && strncmp(cls, "keyguard=", 9);
@@ -5641,6 +5739,7 @@ static void wake_release(const char *why) {
 /* the cover's grace period: sleep once it has run out unopened */
 static void cover_decide(double t, int opened) {
     fprintf(stderr, "epdbridge: cover %s (hall burst: %s)\n", opened ? "opened" : "closed", hall_burst_desc);
+    if (IS_GO103 && panel_only) return;   /* Android has the sensor's keys (POWER closed, WAKEUP opened) and sleeps and wakes itself: a second sleep or wake from here fought it, and the panel waited 20 s for a lock page */
     if (!opened) {
         cover_closed_at = t;
         if (cfg_cover_close && !sleeping && !screen_off && sleep_stage == 0) {
@@ -5995,6 +6094,7 @@ static void light_app_set(const char *pkg, int c, int w) {
     for (int i = 0; i < n_light_apps; i++) if (!strcmp(light_app_pkgs[i], pkg)) { light_app_cold[i] = c; light_app_warm[i] = w; }
 }
 static void uinput_open(void) {
+    if (panel_only) return;
     int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) { fprintf(stderr, "epdbridge: /dev/uinput: %s (buttons fall back to `input keyevent`)\n", strerror(errno)); return; }
     ioctl(fd, UI_SET_EVBIT, EV_KEY); ioctl(fd, UI_SET_EVBIT, EV_SYN);
@@ -6073,7 +6173,8 @@ static void touch_lock_set(int on, const char *why) {
 }
 static void app_cmd(const char *cmd) {
     char c[400]; snprintf(c, sizeof c, "/system/bin/am broadcast -n com.bookedos.epdsettings/.CmdReceiver -a com.bookedos.epdsettings.CMD --es cmd %s --es pkg '%s' >/dev/null 2>&1 &", cmd, btn_fg_pkg);
-    system(c);
+    int was = go103_pass; if (IS_GO103 && !strcmp(cmd, "state_sync")) go103_pass = 1;
+    system(c); go103_pass = was;
 }
 /* EinkBro's page jump, system-wide: the app scrolls however it likes (Chromium animates a PAGE_DOWN over
    ~200 ms, a gesture drags), the panel sees none of it, and the settle paints the finished page once in
@@ -6315,7 +6416,7 @@ static void keys_tick(double t) {
    The shell-out now happens on this thread and the main loop only parses the result, so no state
    is mutated off-loop and nothing about the policy logic changes. */
 static pthread_mutex_t poll_m = PTHREAD_MUTEX_INITIALIZER;
-static char poll_fg0[512], poll_fg1[512], poll_scr[32], poll_wp[320], poll_acc[320], poll_theme[160];
+static char poll_fg0[512], poll_fg1[512], poll_scr[32], poll_wp[320], poll_acc[2048], poll_theme[160];
 static char poll_stats[6144]; static int poll_stats_len = 0;   /* the stats file, written off the loop */
 static int poll_fg_fresh = 0, poll_scr_fresh = 0, poll_svc_fresh = 0, poll_theme_fresh = 0, poll_theme_want = 0, poll_run = 0;
 /* One display poll asked for regardless of the feed (2026-10-07): the feed reports screen changes as they happen, so a
@@ -6512,6 +6613,7 @@ static void *state_poller(void *a) {
         java_renderers_tick();
         sleep_timers_tick();
         double tp = now();
+        if (IS_GO103 && events_seen > 0 && tp - events_seen >= 120.0) events_seen = 0;   /* the helper is gone (it beats every 45 s): the polls run again */
         int feed = events_seen > 0;
         /* 2026-09-17: "silent for 3 s" is the normal state of an idle reader, the lock screen and the
            PIN pad, so the fallback ran every 5 s exactly then: dumpsys window (100 to 130 ms) and
@@ -6519,7 +6621,7 @@ static void *state_poller(void *a) {
            landed on stalled at random (black frame at unlock, nav bar late, PIN dots late, panel
            pull-down late). The service now heartbeats every 45 s, so the feed only goes quiet for
            two minutes when the service is really gone: poll only then, and at most every 30 s. */
-        int shell_ok = !feed || (tp - events_seen >= 120.0 && tp - poll_last_shell >= 30.0);
+        int shell_ok = !feed || (IS_GO103 && in_keyguard && !screen_off)   /* the lock screen's going is told by no event used there (go103_event_kind) */ || (tp - events_seen >= 120.0 && tp - poll_last_shell >= 30.0);
         char b[512] = {0}, b2[512] = {0};
         /* One window dump, three answers: the focus, the keyguard, and the display rotation. The
            dump is written once and grepped twice, since a single grep -m3 could stop on three
@@ -6539,7 +6641,7 @@ static void *state_poller(void *a) {
         }
         char c[32] = {0}; double ts0 = now();
         int scr_want = __atomic_exchange_n(&poll_scr_want, 0, __ATOMIC_ACQ_REL);
-        f = shell_ok || scr_want ? popen("/system/bin/timeout 6 /system/bin/dumpsys display 2>/dev/null | /system/bin/grep -c mScreenState=ON", "r") : NULL;
+        f = !__atomic_load_n(&go103_scr_prop, __ATOMIC_ACQUIRE) && (shell_ok || scr_want) ? popen("/system/bin/timeout 6 /system/bin/dumpsys display 2>/dev/null | /system/bin/grep -c mScreenState=ON", "r") : NULL;
         if (f) {
             if (!fgets(c, sizeof c, f)) c[0] = 0;
             pclose(f);
@@ -6570,7 +6672,7 @@ static void *state_poller(void *a) {
         }
         /* the self-heal queries are slower and far less urgent: every eighth shell cycle */
         if (shell_ok && ++cyc % 2 == 0) {   /* the fallback is rare now: check the self-heals every other cycle */
-            char w[320] = {0}, a[320] = {0};
+            char w[320] = {0}, a[2048] = {0};
             f = popen("/system/bin/timeout 6 /system/bin/dumpsys wallpaper 2>/dev/null | /system/bin/grep -m1 mWallpaperComponent", "r");
             if (f) { if (!fgets(w, sizeof w, f)) w[0] = 0; pclose(f); }
             f = popen("/system/bin/timeout 6 /system/bin/cmd settings get secure enabled_accessibility_services 2>/dev/null", "r");
@@ -6601,6 +6703,88 @@ static void *state_poller(void *a) {
     return NULL;
 }
 
+/* Go 10.3: the sleep picture. Android handles the power key there, so it is drawn once the display is off: the driver still
+   reads the last committed buffer, which is the one mapped here, and holds the kernel awake until the frames are out. The
+   buffer gets its own picture back right after the ioctl: SurfaceFlinger may repaint only parts of it at the wake.
+   The files are 2480x1860 grey bytes, turned as the panel is; the owner's own picture comes first. */
+static void status_forget(void); static long go103_sleep_pics = 0;
+static int fb_dmabuf;   /* defined with the framebuffer code below */
+static double go103_pic_at = 0; static long go103_pic_f0 = -1;
+static void go103_sleep_picture(void) {
+    if (!IS_GO103 || !cfg_go103_sleep_pic || panel_final) return;
+    static const char *paths[] = { APP_DIR "/sleep_user.gray", "/data/local/onyx/sleep.gray", "/system/etc/go103-sleep.gray" };
+    size_t n = (size_t)SCREEN_W * SCREEN_H, got = 0; unsigned char *pic = malloc(n); int from = 0;
+    for (int i = 0; pic && i < 3 && got != n; i++) {
+        struct stat st; int fd = open(paths[i], O_RDONLY | O_CLOEXEC); if (fd < 0) continue;
+        got = 0; if (!fstat(fd, &st) && (size_t)st.st_size == n) for (ssize_t k; got < n && (k = read(fd, pic + got, n - got)) > 0; got += (size_t)k) {}
+        close(fd); from = i;
+    }
+    /* The driver takes the last frame Android committed. With the display off the plane names no buffer any more, and the one
+       mapped here last can be the one before (Android's black dozing frame came after it): the picture then went into the wrong
+       one ("the lock sometimes doesn't bring up the lock screen"). It is written into every screen buffer held here. */
+    double t0 = now(); int r = -1, bufs = 0; unsigned char *saves[FBC_N] = {0}, *map0 = fb_map; int dma0 = fb_dmabuf;
+    go103_pic_f0 = ebc_frames(); errno = ENODEV;
+    if (got == n) {
+        plot_fb(); map0 = fb_map; dma0 = fb_dmabuf;
+        for (int i = 0; i < FBC_N; i++) {
+            if (!fbc[i].map || !fbc[i].writable || fbc[i].w < (unsigned)SCREEN_W || fbc[i].h < (unsigned)SCREEN_H || !(saves[i] = malloc(n * 4))) continue;
+            fb_map = fbc[i].map; fb_dmabuf = fbc[i].dmabuf; fb_sync(1, 1); bufs++;
+            for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) {
+                unsigned char *row = fb_map + (size_t)y * fbc[i].pitch; const unsigned char *g = pic + (size_t)y * SCREEN_W; memcpy(saves[i] + (size_t)y * SCREEN_W * 4, row, (size_t)SCREEN_W * 4);
+                for (unsigned x = 0; x < (unsigned)SCREEN_W; x++, row += 4) { row[0] = row[1] = row[2] = g[x]; row[3] = 255; }
+            }
+            fb_sync(0, 1);
+        }
+        if (bufs) {
+            struct ebc_update u; memset(&u, 0, sizeof u);
+            u.width = SCREEN_W; u.height = SCREEN_H; u.waveform_mode = WAVE_GC16; u.update_mode = UPD_FULL; u.temp = 0x1000; u.update_marker = ++marker;
+            r = eng_ioctl_update(&u); status_forget(); busy_until = now() + 0.8;
+        }
+        int e = errno;
+        for (int i = 0; i < FBC_N; i++) if (saves[i]) {
+            fb_map = fbc[i].map; fb_dmabuf = fbc[i].dmabuf; fb_sync(1, 1);
+            for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) memcpy(fb_map + (size_t)y * fbc[i].pitch, saves[i] + (size_t)y * SCREEN_W * 4, (size_t)SCREEN_W * 4);
+            fb_sync(0, 1); free(saves[i]);
+        }
+        fb_map = map0; fb_dmabuf = dma0; errno = e;
+    }
+    if (r == 0) { go103_sleep_pics++; sleep_shown = 1; ux0 = -1; gx0 = -1; a2_ghost = 0; }
+    go103_pic_at = now();
+    fprintf(stderr, "epdbridge: sleep picture %s (%.0f ms, %d buffers, %s)\n", r == 0 ? "drawn" : got != n ? "has no file" : strerror(errno), (now() - t0) * 1000, bufs, from == 0 ? "the owner's" : "built in"); free(pic);
+    if (got != n) go103_pic_at = 0;
+}
+/* A second later the panel's frame counter must have moved by one GC16 at least; if not, the picture is drawn again, twice at most. */
+static void go103_sleep_check(double t) {
+    static int again = 0;
+    if (!screen_off) { go103_pic_at = 0; again = 0; return; }
+    if (go103_pic_at <= 0 || t - go103_pic_at < 1.0) return;
+    long f = ebc_frames(), d = f - go103_pic_f0; go103_pic_at = 0;
+    if ((sleep_shown && (f < 0 || go103_pic_f0 < 0 || d >= 20)) || again >= 2) return;
+    again++; fprintf(stderr, "epdbridge: sleep picture: the panel moved %ld frames, drawing it again\n", d);
+    go103_sleep_picture();
+}
+/* Go 10.3 (2026-12-24, the owner: "wake up goes to black screen"): Android's first frames after a wake are the black of its
+   dozing screen, and the repaint due since the sleep put one on the glass. Nothing is sent after a wake until the picture is
+   no longer mostly black and has rested 80 ms (0.5 s with frames still coming), 1.5 s at most (a dark page stays dark). */
+static double go103_lit_at = 0;
+static void go103_wake_begin(void) {
+    go103_wake_t0 = now(); go103_lit_at = 0; hold_until = go103_wake_t0 + 1.6; want_full = 0; sleep_shown = 0; sleeping = 0;
+}
+static void go103_wake_tick(double t) {
+    static double probe = 0;
+    if (go103_wake_t0 <= 0) return;
+    if (screen_off) { go103_wake_t0 = 0; hold_until = 0; return; }
+    int capped = t - go103_wake_t0 >= 1.5;
+    if (!capped) {
+        if (t - probe < 0.04 || last_frame <= go103_wake_t0) return;
+        probe = t;
+        if (plane_mostly_dark(0, 0, SCREEN_W, SCREEN_H, 50)) { go103_lit_at = 0; return; }
+        if (go103_lit_at <= 0) go103_lit_at = t;
+        if (t - last_frame < 0.08 && t - go103_lit_at < 0.5) return;
+    }
+    fprintf(stderr, "epdbridge: wake: %s %.2f s after the display, painting\n", capped ? "still dark" : "picture up", t - go103_wake_t0);
+    go103_wake_t0 = 0; hold_until = 0; want_full = 1; wake_flash = 1;
+}
 static void screen_state_tick(void) { SECT("screen_state_tick");
     /* the DSI dpms node stays "On" on this build even with the display off, so ask Android */
     /* two DSI connectors are listed; the first mScreenState line is not the panel's, so the
@@ -6630,8 +6814,26 @@ static void screen_state_tick(void) { SECT("screen_state_tick");
         /* the sleep timers start and stop here too when the event was missed (every display-on path leaves deep sleep) */
         if (off) { if (deep_off_at <= 0) deep_off_at = sleep_clock(); if (off_since <= 0 && !off_bounce) off_since = sleep_clock(); sleep_alarm_arm(); }
         else if (!off_bounce) { deep_leave("display on (polled)"); if (cfg_wake_clean) late_full_at = 0; }
+        if (off) go103_sleep_picture();
+        else if (IS_GO103 && booted) { go103_wake_begin(); return; }
         if (off) { in_keyguard = 1; apply_mode(fg_mode); } else if (wake_at == 0) { if (want_full != 1) want_full = 2; full_wait_since = now(); sleep_shown = 0; sleeping = 0;   /* a whole-screen clean already due (the boot's home screen, wake_clean) stays due */ if (!booted && !boot_lock_started) { boot_lock_started = 1; lock_page_start(); fprintf(stderr, "epdbridge: boot: display on, starting our lock screen early\n"); } }   /* 2: wait for the first frame after wake, then one whole-screen redraw */
     }
+}
+/* Go 10.3 (2026-12-24): Android writes debug.tracing.screen_state (1 off, 2 on, 3 and 4 dozing) 0.1 s after a wake and 0.3 s
+   after the power key; the dumpsys poll said the same 0.9 to 2 s after it, and the lock screen was painted before the sleep
+   picture. A property read is a memory read: every pass of the loop. */
+static void go103_screen_tick(void) {
+    if (!IS_GO103) return;
+    go103_wake_tick(now());
+    go103_sleep_check(now());
+    static const prop_info *pi = NULL; static double look_at = 0; double t = now();
+    if (!pi) { if (t < look_at) return; look_at = t + 1.0; pi = __system_property_find("debug.tracing.screen_state"); if (!pi) return; }
+    char v[PROP_VALUE_MAX] = {0}; __system_property_read(pi, NULL, v);
+    if (v[0] < '1' || v[0] > '4') return;
+    __atomic_store_n(&go103_scr_prop, 1, __ATOMIC_RELEASE);
+    if ((v[0] != '2') == screen_off) return;
+    pthread_mutex_lock(&poll_m); snprintf(poll_scr, sizeof poll_scr, "%d", v[0] == '2'); poll_scr_fresh = 1; poll_scr_t0 = t; pthread_mutex_unlock(&poll_m);
+    screen_state_tick();
 }
 static void foreground_tick(void) {
     /* Which app is in front? The window-manager dump is fetched by state_poller off this loop. */
@@ -6709,6 +6911,7 @@ static void boot_id_read(char *out, size_t len) {
    then it ended with the pull-down command's, which says nothing about whether the pass itself finished, and
    theme_pass_ended now marks the boot done only on a clean exit. Nothing that runs, or its order, changed. */
 static void theme_spawn(void) {
+    if (panel_only) return;
     pid_t p = fork();
     if (p == 0) {
         setsid();
@@ -6768,6 +6971,7 @@ static void theme_tick(double t) {
         ce_check = t; boot_ce = (system("/system/bin/getprop sys.user.0.ce_available | /system/bin/grep -q true") == 0);
         if (!boot_ce && t - boot_done_at < 20.0) return;   /* a locked user (PIN before boot) can only wait so long: after 20 s go anyway, the launcher parts of the script skip what they cannot read */
     }
+    if (IS_GO103 && panel_only) return;   /* its colours are go103-look.sh's; the script this would run is held */
     if (theme_ready_at == 0) { theme_ready_at = t + 4.0; return; }
     /* 2026-09-26 sweep: the colour check ran every 30 s for ever, display off included: a shell, timeout and cmd
        each time (30 to 40 ms), 2 a minute all night. With the display off nothing is painted and no palette can
@@ -6841,7 +7045,7 @@ static void first_boot_defaults(void) {
     if (system("/system/bin/getprop sys.boot_completed | /system/bin/grep -q 1") != 0) return;
     /* two-row bottom (dock above, nav buttons on the edge): phone layout at 340 dpi,
        1264 px / (340/160) = 595 dp, under Android's 600 dp tablet threshold */
-    if (!IS_PALMA) system("/system/bin/cmd window density 340 >/dev/null 2>&1");   /* the Palma keeps its image density (320) */
+    if (IS_GO7) system("/system/bin/cmd window density 340 >/dev/null 2>&1");   /* the Palma keeps its image density (320) */
     system("/system/bin/cmd settings put global window_animation_scale 0 >/dev/null 2>&1");
     system("/system/bin/cmd settings put global transition_animation_scale 0 >/dev/null 2>&1");
     system("/system/bin/cmd settings put global animator_duration_scale 0 >/dev/null 2>&1");
@@ -6891,7 +7095,7 @@ static void first_boot_defaults(void) {
        (reports/keyboard-height-2026-09-14). Seeded once into its device-protected prefs, owner and
        label kept as the app's own (the file inherits the directory's label; chown to the dir's uid),
        then the IME process is killed so it rereads them. Never `am force-stop`: that resets the IME. */
-    if (!IS_PALMA)   /* the 0.65 was measured against the Go 7's 1264 px width; the Palma measures its own */
+    if (IS_GO7)   /* the 0.65 was measured against the Go 7's 1264 px width; the Palma measures its own */
     system("/system/bin/sh -c '"
            "D=/data/user_de/0/com.android.inputmethod.latin/shared_prefs; F=$D/com.android.inputmethod.latin_preferences.xml; "
            "[ -d /data/user_de/0/com.android.inputmethod.latin ] || exit 0; "
@@ -6963,7 +7167,8 @@ static void sf_overlays_tick(double t) { SECT("sf_overlays_tick");
 #define BL_COLD "/sys/class/backlight/onyx_bl_br/brightness"        /* 0..32, the real frontlight, cold channel */
 #define BL_WARM "/sys/class/backlight/onyx_bl_ct/brightness"        /* 0..32, warm channel */
 static int read_int(const char *path, int dflt) { char b[32]; int fd = open(path, O_RDONLY | O_CLOEXEC); if (fd < 0) return dflt; int n = read(fd, b, sizeof b - 1); close(fd); if (n <= 0) return dflt; b[n] = 0; return atoi(b); }
-static void write_str(const char *path, const char *v) { int fd = open(path, O_WRONLY | O_CLOEXEC); if (fd < 0) { fprintf(stderr, "epdbridge: %s: %s\n", path, strerror(errno)); return; } write(fd, v, strlen(v)); close(fd); }
+static void write_str(const char *path, const char *v) { if (IS_GO103 && !strncmp(path, "/sys/", 5)) return;   /* no hardware setting has been measured there */
+    int fd = open(path, O_WRONLY | O_CLOEXEC); if (fd < 0) { fprintf(stderr, "epdbridge: %s: %s\n", path, strerror(errno)); return; } write(fd, v, strlen(v)); close(fd); }
 static void write_int(const char *path, int v) { char b[16]; snprintf(b, sizeof b, "%d", v); write_str(path, b); }
 static int last_want_cold = -1, cold_from_app = 0;
 /* own_list_front (2026-11-23, the Palma: typing in setup's time zone search "feels slower"): E-Ink Settings' time zone list
@@ -7272,7 +7477,7 @@ static int driver_busy(double t) {
     if (t < drv_busy_next) return 1;
     char b[256] = {0}; if (status_read(b, sizeof b) <= 0) return 0;
     char *q = strstr(b, "epdctask_status["); int busy = q && atoi(q + 16) == 11;
-    if (busy) { drv_busy_holds++; drv_busy_next = t + 0.04; }
+    if (busy) { drv_busy_holds++; drv_busy_next = t + (IS_GO103 ? cfg_go103_poll / 1000.0 : 0.04); }
     return busy;
 }
 
@@ -7292,12 +7497,12 @@ static int settled_send = 0;   /* the settled path sets this around its sends: o
 /* Frame counts are the loaded waveform file's own mode[] table (boot log), NOT estimates.
    Regal used to fall through to 29 here, so a Regal pass that completed its 23 frames was judged
    cut short and re-booked for another pass. */
-static int frames_for(int w) { switch (w) { case WAVE_DEEP_GC: return cfg_second_fast ? deep_frames() : 29; case WAVE_A2_REAL: return 8; case WAVE_A2: return 16; case WAVE_REGAL: return 23; default: return 29; } }
+static int frames_for(int w) { if (IS_GO103) return go103_frames(w, panel_temp() + GO103_TEMP_MARGIN); switch (w) { case WAVE_DEEP_GC: return cfg_second_fast ? deep_frames() : 29; case WAVE_A2_REAL: return 8; case WAVE_A2: return 16; case WAVE_REGAL: return 23; default: return 29; } }
 static void verify_tick(double t) {
     if (vfy_sent <= 0 || dc_stage) return;
     if (t - vfy_sent > 5.0) { vfy_sent = 0; vfy_attempt = 0; return; }   /* the screen kept changing; the normal settled path has moved on */
     if (!vfy_cut) {
-        if (t - vfy_sent < 0.8) return;   /* prep (up to 200 ms) plus the drive itself */
+        if (t - vfy_sent < (IS_GO103 ? fmax(0.8, go103_gate_s(vfy_wave, panel_temp())) : 0.8)) return;   /* prep (up to 200 ms) plus the drive itself */
         long f = ebc_frames(); long driven = (f >= 0 && vfy_mark >= 0) ? f - vfy_mark : vfy_expect;
         int frame_during = last_frame > vfy_sent + 0.02;
         if (driven >= vfy_expect * 7 / 10 || !frame_during) { vfy_sent = 0; vfy_attempt = 0; return; }
@@ -7459,7 +7664,7 @@ static void services_tick(double t) {
     if (dirty || t - last_frame < 1.5) { svc_next = t + 1.0; return; }
     /* Both answers are fetched by state_poller; this only parses and acts, so the render loop
        is never blocked by them. Measured at 162 ms on the loop before this change. */
-    char buf[320], acc[320];
+    char buf[320], acc[2048];
     pthread_mutex_lock(&poll_m);
     if (!poll_svc_fresh) { pthread_mutex_unlock(&poll_m); return; }
     memcpy(buf, poll_wp, sizeof buf); memcpy(acc, poll_acc, sizeof acc); poll_svc_fresh = 0;
@@ -7467,23 +7672,27 @@ static void services_tick(double t) {
     svc_next = t + (t < 150 ? 5.0 : 10.0);
     {
         /* an empty answer means dumpsys was slow or the service is restarting: leave it alone */
-        if (buf[0] && !strstr(buf, OUR_WALLPAPER) && t - svc_last_wp > 20.0) {
+        if (!IS_GO103 && buf[0] && !strstr(buf, OUR_WALLPAPER) && t - svc_last_wp > 20.0) {
             svc_last_wp = t; svc_wp_fixes++;
             system("/system/bin/cmd activity broadcast -a com.bookedos.epdsettings.APPLY_WALLPAPER -n com.bookedos.epdsettings/.WallpaperReceiver >/dev/null 2>&1 &");
             fprintf(stderr, "epdbridge: live wallpaper had been dropped, restoring it (fix %d)\n", svc_wp_fixes);
         }
     }
     {
-        if (acc[0] && !strstr(acc, "epdsettings") && t - svc_last_acc > 20.0) {
-            svc_last_acc = t; svc_acc_fixes++;
-            system("/system/bin/timeout 6 /system/bin/sh -c '/system/bin/cmd settings put secure enabled_accessibility_services " OUR_A11Y "; /system/bin/cmd settings put secure accessibility_enabled 1' >/dev/null 2>&1 &");
-            fprintf(stderr, "epdbridge: accessibility service had been turned off, re-enabling it (fix %d)\n", svc_acc_fixes);
+        if (acc[0] && !strstr(acc, "epdsettings") && t - svc_last_acc > (IS_GO103 && svc_acc_fixes >= 5 ? 3600.0 : 20.0) && !(IS_GO103 && access("/data/local/tmp/helper.stop", F_OK) == 0)) {   /* helper.stop: the owner's way to leave it off */
+            svc_last_acc = t; int whole = strchr(acc, '\n') != NULL; acc[strcspn(acc, "\r\n")] = 0;
+            char list[4200] = "", put_[4600];   /* Go 10.3: the owner's other services stay */
+            if (IS_GO103 && acc[0] && strcmp(acc, "null") && !a11y_others(acc, whole, list, sizeof list)) { fprintf(stderr, "epdbridge: accessibility service off, and the list of the others cannot be read: left alone\n"); return; }
+            svc_acc_fixes++; go103_pass = IS_GO103;
+            snprintf(put_, sizeof put_, "/system/bin/timeout 6 /system/bin/sh -c '/system/bin/cmd settings put secure enabled_accessibility_services " OUR_A11Y "%s; /system/bin/cmd settings put secure accessibility_enabled 1' >/dev/null 2>&1 &", list);
+            system(put_);
+            fprintf(stderr, "epdbridge: accessibility service had been turned off, re-enabling it (fix %d)\n", svc_acc_fixes); go103_pass = 0;
         }
     }
 }
 
 static void health_tick(void) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     /* What epdctask_status actually means, measured rather than assumed:
      *
      *     idle panel, nothing drawing        status 0,  frame counter static
@@ -7652,7 +7861,7 @@ static void pen_stats_tick(double t) { SECT("pen_stats_tick");
  * nothing. That trap has produced four wrong conclusions on this device already.
  */
 static void stress_waveform(int wave, int n) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     if (n < 1) return; if (n > 400) n = 400;
     if (fb_open() < 0 || !fb_map || !fb_writable) { fprintf(stderr, "epdbridge: stress: no writable framebuffer\n"); return; }
     long f0 = ebc_frames();
@@ -7734,7 +7943,7 @@ static void stress_waveform(int wave, int n) {
 }
 
 static void measure_waveforms(void) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     /* The modes that actually matter, by their USER numbers. Mode 6 used to sit in this list
        labelled "a2": that was wrong, it is GLD16 and slower than the default. Real A2 is user
        mode 4. Mode 6 is kept only so the comparison is on the record rather than asserted. */
@@ -7809,6 +8018,7 @@ static int android_of_cold(int c) {
    backlight is not read as a slider move, or the old value would be mistaken for the user. */
 static pid_t bl_pid = 0; static int bl_queued = -1, bl_inflight = -1; static double bl_since = 0;
 static void bl_pump(void) {
+    if (panel_only || IS_GO103) return;   /* the Go 10.3 has no front light */
     if (bl_pid > 0) { int st; if (waitpid(bl_pid, &st, WNOHANG) == bl_pid) bl_pid = 0; }
     if (bl_pid == 0 && bl_queued >= 0) {
         char v[16]; snprintf(v, sizeof v, "%d", bl_queued);
@@ -7918,6 +8128,7 @@ static volatile int stop = 0;
 /* How long to hold off the next update after one is sent. A2 in web mode uses the measured
    gate; everything else keeps the conservative values that never locked the controller. */
 static double wave_gate(int wave) {
+    if (IS_GO103) return cfg_go103_gate > 0 && (wave == 1 || wave == 4) ? cfg_go103_gate / 1000.0 : cfg_go103_gate_q > 0 && wave == 2 ? cfg_go103_gate_q / 1000.0 : go103_gate_s(wave, panel_temp());
     /* While writing, the pen's own waveform is paced by pen_gate_ms, WHATEVER that waveform is.
        This used to test only WAVE_A2, so selecting any other pen waveform fell through to the
        0.75 s catch-all below and made writing four times slower instead of faster: the exact
@@ -7995,7 +8206,7 @@ static int refresh(int wave, int full) {
                to home", its page after a switch): one update that paints and cleans, not strips and a clean later */
             if (pic_dark && dark_overlay_now(t0, "a whole-screen repaint")) return 0;
         }
-        if (IS_PALMA && (PANEL_ROT & 1)) {   /* the Palma in portrait: the user's horizontal strips run along the panel's x */
+        if (LANDSCAPE_PANEL && (PANEL_ROT & 1)) {   /* the Palma in portrait: the user's horizontal strips run along the panel's x */
             unsigned sw = (SCREEN_W + bands - 1) / bands;
             for (int b = 0; b < bands; b++) { unsigned lft = b * sw, ww = lft + sw > (unsigned)SCREEN_W ? SCREEN_W - lft : sw; int rr = refresh_rect(wave, 0, lft, 0, ww, SCREEN_H); if (rr < 0) r = rr; }
         } else
@@ -8012,8 +8223,8 @@ static int refresh(int wave, int full) {
 }
 
 #define BLK 8                                       /* compare in 8x8 blocks */
-#define BW (SCREEN_W / BLK)
-#define BH (SCREEN_H / BLK)
+#define BW ((SCREEN_W + BLK - 1) / BLK)            /* rounded up: the Go 10.3's last row of blocks is 4 px high */
+#define BH ((SCREEN_H + BLK - 1) / BLK)
 #define BW_MAX (SCREEN_MAX / BLK)                   /* static sizes: the largest panel side */
 #define BH_MAX (SCREEN_MAX / BLK)
 static unsigned char prev_blk[BW_MAX * BH_MAX], cur_blk[BW_MAX * BH_MAX], stroke_blk[BW_MAX * BH_MAX]; static int have_prev = 0;
@@ -8216,6 +8427,12 @@ static int ink_reset_start(double t, const char *why) {
     ink_cap_wait = 0;
     return ink_reset_core(t, why, sc_pix);
 }
+static int plane_copy(unsigned char *dst) {   /* the plane as it stands */
+    if (!(fb_map && plot_fb() && !secure_guard_on() && dst) || fb_w < (unsigned)SCREEN_W || fb_h < (unsigned)SCREEN_H) return 0;
+    fb_sync(1, 0); cache_flush_inval(fb_map, (size_t)SCREEN_H * fb_pitch);
+    for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) memcpy(dst + (size_t)y * SCREEN_W * 4, fb_map + (size_t)y * fb_pitch, (size_t)SCREEN_W * 4);
+    fb_sync(0, 0); return 1;
+}
 /* the plane copied into [dst] (RGBA, panel orientation); 1 when it holds a new screen (one pixel in a hundred differs from
    the glass at least: a stale plane is the old screen) */
 static int plane_snapshot_new(unsigned char *dst) {
@@ -8276,10 +8493,14 @@ static int light_sys_send(double t, unsigned w, unsigned h, int picture_in) {
     /* clean_tiers: as much clean as the ghost this change can leave, and no more */
     int tier = 2; unsigned cl = 0, ct = 0, cr = 0, cb = 0;
     lf_l = 0; lf_t = 0; lf_w = SCREEN_W; lf_h = SCREEN_H;
-    if (glass_ok && light_ref_ok && light_ref && sc_pix && sc_pix_ok && now() - sc_pix_at < 1.0) {
+    if (IS_GO103 && !cfg_go103_page_flash) tier = 0;
+    int measured = glass_ok && light_ref_ok && light_ref && sc_pix && sc_pix_ok && now() - sc_pix_at < 1.0;
+    if (!measured && tier == 0) { cr = SCREEN_W; cb = SCREEN_H; }   /* Go 10.3: nothing to compare with (the first page after a wake or a start): all of it, or the page counted as painted and was never sent */
+    if (measured) {
         long d2l = glass_d2l(&cl, &ct, &cr, &cb);
         flash_box_from(cl, ct, cr, cb);   /* box_flash */
         if (cfg_clean_tiers) tier = d2l < cfg_tier_quiet ? 0 : d2l < cfg_tier_one ? 1 : 2;
+        if (IS_GO103 && !cfg_go103_page_flash) tier = 0;   /* as our apps' own page cleans there: no flash on a page change (Clean screen still does one) */
         fprintf(stderr, "epdbridge: clean_tiers: %ld px go dark to light (the old screen had %ld dark), changed %u,%u %ux%u: %s\n", d2l, light_dark_px, cl, ct, cr - cl, cb - ct,
                 !cfg_clean_tiers ? "measured only" : tier == 0 ? "painted in place" : tier == 1 ? (cfg_switch_wave == WAVE_GC16 ? "one GC16 full" : cfg_switch_wave == 5 ? "one Regal full" : "one GLR16NM full") : "the two passes");
     }
@@ -8357,12 +8578,9 @@ static int screencap_grid2(unsigned char *out, int keep) { SECT("screencap_grid2
         if (!sc_pix) sc_pix = malloc((size_t)SCREEN_W * SCREEN_H * 4);
         if (!sc_pix) return 0;
         memcpy(sc_pix, qcap_pix, (size_t)SCREEN_W * SCREEN_H * 4); sc_pix_ok = 1; sc_pix_at = qcap_at;
-        memset(out, 0, (size_t)BW * BH);
-        for (unsigned by = 0; by < (unsigned)BH; by++) for (unsigned bx = 0; bx < (unsigned)BW; bx++) {
-            unsigned sum = 0;
-            for (unsigned y = by * BLK; y < by * BLK + BLK; y++) { const unsigned char *px = sc_pix + ((size_t)y * SCREEN_W + bx * BLK) * 4; for (unsigned x = 0; x < (unsigned)BLK; x++, px += 4) sum += px[0] + px[1] + px[2]; }
-            out[by * BW + bx] = (unsigned char)(sum / (BLK * BLK * 3));
-        }
+        unsigned *sum = calloc((size_t)BW * BH, sizeof *sum); if (!sum) return 0;
+        for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) blk_row(sum, 0, SCREEN_W, SCREEN_H, y, sc_pix + (size_t)y * SCREEN_W * 4, SCREEN_W);
+        blk_done(sum, 0, SCREEN_W, SCREEN_H, SCREEN_H, out); free(sum);
         return 1;
     }
     secure_check_before_use();
@@ -8374,9 +8592,8 @@ static int screencap_grid2(unsigned char *out, int keep) { SECT("screencap_grid2
     if (!(w == SCREEN_W && h == SCREEN_H) && !land) { pclose(f); return 0; }
     if (land && !(rot & 1)) { pclose(f); return 0; }
     if (!land && (rot & 1)) rot = 0;
-    unsigned char row[SCREEN_MAX * 4]; unsigned sum[SCREEN_MAX / BLK];   /* on the caller's stack: the tap check's reference is taken on a thread of its own */
-    unsigned wl = w / BLK;
-    memset(out, 0, (size_t)BW * BH);
+    unsigned char row[SCREEN_MAX * 4]; unsigned *sum = calloc((size_t)BW * BH, sizeof *sum), rows = 0;   /* the caller's own: the tap check's reference is taken on a thread of its own */
+    if (!sum) { pclose(f); return 0; }
     if (keep) { if (!sc_pix) sc_pix = malloc((size_t)SCREEN_W * SCREEN_H * 4); sc_pix_ok = 0; sc_pix_at = now(); }
     for (unsigned y = 0; y < h; y++) {
         if (fread(row, 1, w * 4, f) != w * 4) break;
@@ -8386,14 +8603,9 @@ static int screencap_grid2(unsigned char *out, int keep) { SECT("screencap_grid2
                 if (px < (unsigned)SCREEN_W && py < (unsigned)SCREEN_H) memcpy(sc_pix + ((size_t)py * SCREEN_W + px) * 4, row + (size_t)x * 4, 4); }
             if (y == h - 1) sc_pix_ok = 1;
         }
-        if (y % BLK == 0) memset(sum, 0, sizeof sum);
-        for (unsigned x = 0; x < w; x++) sum[x / BLK] += (row[x * 4] + row[x * 4 + 1] + row[x * 4 + 2]);
-        if (y % BLK == BLK - 1) for (unsigned lx = 0; lx < wl; lx++) {
-            unsigned ly = y / BLK, px, py;
-            switch (rot) { case 1: px = BW - 1 - ly; py = lx; break; case 2: px = BW - 1 - lx; py = BH - 1 - ly; break; case 3: px = ly; py = BH - 1 - lx; break; default: px = lx; py = ly; }
-            if (px < BW && py < BH) out[py * BW + px] = (unsigned char)(sum[lx] / (BLK * BLK * 3));
-        }
+        blk_row(sum, rot, SCREEN_W, SCREEN_H, y, row, w); rows++;
     }
+    blk_done(sum, rot, SCREEN_W, SCREEN_H, rows, out); free(sum);
     pclose(f);
     return 1;
 }
@@ -8474,7 +8686,7 @@ static void ld_window(void) {
 static int ld_skip(int bx, int by) {
     if (!ld_c) return 0;
     int x = bx * BLK, y = by * BLK;
-    if (y < LD_TOP || (ld_w && (x + BLK <= ld_wx0 || x >= ld_wx1 || y + BLK <= ld_wy0 || y >= ld_wy1))) { ld_clipped = 1; ld_clip_blocks++; return 1; }
+    if ((IS_GO103 ? user_row(PANEL_ROT, x, y, SCREEN_W, SCREEN_H, BLK) : y) < LD_TOP || (ld_w && (x + BLK <= ld_wx0 || x >= ld_wx1 || y + BLK <= ld_wy0 || y >= ld_wy1))) { ld_clipped = 1; ld_clip_blocks++; return 1; }
     return 0;
 }
 static int detect_region_tail(double t0);
@@ -8499,6 +8711,19 @@ static int detect_region(void) { SECT("detect_region");
     if (!own_ui) secure_check_before_use();
     if (secure_guard_on() && !own_ui) return detect_region_fb();   /* secure_guard: the screencap would call the app's black box a change */
     double t0 = now();
+    /* Go 10.3: around a touch the plane itself is copied. A screenshot of this larger screen held the main loop 380 ms, and a
+       finger that landed meanwhile saw its scroll start half a second late (traced 2026-12-24); the plane was the same picture
+       on five screens to 0.06 % or better. The true screenshot follows once the fingers have rested GO103_PLANE_S. */
+    if (IS_GO103 && cfg_go103_plane && force_sc && !own_ui && t_last_ev > 0 && t0 - t_last_ev < GO103_PLANE_S && fb_open() == 0 && fb_map && fb_w >= (unsigned)SCREEN_W && fb_h >= (unsigned)SCREEN_H) {
+        static unsigned char *copy = NULL; if (!copy) copy = malloc((size_t)SCREEN_W * SCREEN_H * 4);
+        if (copy) {
+            fb_sync(1, 0);
+            for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) memcpy(copy + (size_t)y * SCREEN_W * 4, fb_map + (size_t)y * fb_pitch, (size_t)SCREEN_W * 4);
+            fb_sync(0, 0);
+            if (cfg_sc_recheck) sc_recheck_at = t_last_ev + GO103_PLANE_S + 0.1;
+            return detect_region_from(copy, t0);
+        }
+    }
     __atomic_fetch_add(&screencaps, 1, __ATOMIC_RELAXED);
     FILE *f = popen("/system/bin/screencap", "r"); if (!f) return 1;
     unsigned int hdr[4]; if (fread(hdr, 4, 4, f) != 4) { pclose(f); return 1; }
@@ -8510,9 +8735,8 @@ static int detect_region(void) { SECT("detect_region");
     if (!(w == SCREEN_W && h == SCREEN_H) && !land) { pclose(f); return 1; }
     if (land && !(rot & 1)) { pclose(f); return 1; }
     if (!land && (rot & 1)) rot = 0;   /* a portrait picture with a stale odd rotation: the display is upright */
-    static unsigned char row[SCREEN_MAX * 4]; static unsigned sum[BH_MAX];
-    unsigned wl = w / BLK;
-    memset(cur_blk, 0, sizeof cur_blk);
+    static unsigned char row[SCREEN_MAX * 4]; static unsigned sum[BW_MAX * BH_MAX]; unsigned rows = 0;
+    memset(sum, 0, sizeof sum); memset(cur_blk, 0, sizeof cur_blk);
     /* the picture itself is kept too (portrait only), for sc_paint: the plane's buffers do not receive every frame the
        compositor draws (2026-09-30: a sheet's frame never reached them in 9 s, the panel driver reads those buffers,
        so the panel never showed it), and what the screencap shows is what the panel must get */
@@ -8526,14 +8750,9 @@ static int detect_region(void) { SECT("detect_region");
                 if (px < (unsigned)SCREEN_W && py < (unsigned)SCREEN_H) memcpy(sc_pix + ((size_t)py * SCREEN_W + px) * 4, row + (size_t)x * 4, 4); }
             if (y == h - 1) sc_pix_ok = 1;
         }
-        if (y % BLK == 0) memset(sum, 0, sizeof sum);
-        for (unsigned x = 0; x < w; x++) sum[x / BLK] += (row[x * 4] + row[x * 4 + 1] + row[x * 4 + 2]);
-        if (y % BLK == BLK - 1) for (unsigned lx = 0; lx < wl; lx++) {
-            unsigned ly = y / BLK, px, py;
-            switch (rot) { case 1: px = BW - 1 - ly; py = lx; break; case 2: px = BW - 1 - lx; py = BH - 1 - ly; break; case 3: px = ly; py = BH - 1 - lx; break; default: px = lx; py = ly; }
-            if (px < BW && py < BH) cur_blk[py * BW + px] = (unsigned char)(sum[lx] / (BLK * BLK * 3));
-        }
+        blk_row(sum, rot, SCREEN_W, SCREEN_H, y, row, w); rows++;
     }
+    blk_done(sum, rot, SCREEN_W, SCREEN_H, rows, cur_blk);
     pclose(f);
     fb_sync(0, 0);
     return detect_region_tail(t0);
@@ -8541,17 +8760,16 @@ static int detect_region(void) { SECT("detect_region");
 /* The detector's screencap branch from a picture already in memory, in panel orientation (the capture thread's
    qcap_pix): the block grid and sc_pix are built from it, then the same comparison. [at] is when it was taken. */
 static int detect_region_from(const unsigned char *pix, double at) { SECT("detect_region_from");
-    static unsigned sum[BH_MAX];
-    memset(cur_blk, 0, sizeof cur_blk);
+    static unsigned sum[BW_MAX * BH_MAX];
+    memset(sum, 0, sizeof sum); memset(cur_blk, 0, sizeof cur_blk);
     if (!sc_pix) sc_pix = malloc((size_t)SCREEN_W * SCREEN_H * 4);
     sc_pix_ok = 0; sc_pix_at = at;
     for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) {
         const unsigned char *row = pix + (size_t)y * SCREEN_W * 4;
         if (sc_pix) { memcpy(sc_pix + (size_t)y * SCREEN_W * 4, row, (size_t)SCREEN_W * 4); if (y == (unsigned)SCREEN_H - 1) sc_pix_ok = 1; }
-        if (y % BLK == 0) memset(sum, 0, sizeof sum);
-        for (unsigned x = 0; x < (unsigned)SCREEN_W; x++) sum[x / BLK] += (row[x * 4] + row[x * 4 + 1] + row[x * 4 + 2]);
-        if (y % BLK == BLK - 1) for (unsigned lx = 0; lx < (unsigned)BW; lx++) cur_blk[(y / BLK) * BW + lx] = (unsigned char)(sum[lx] / (BLK * BLK * 3));
+        blk_row(sum, 0, SCREEN_W, SCREEN_H, y, row, SCREEN_W);
     }
+    blk_done(sum, 0, SCREEN_W, SCREEN_H, SCREEN_H, cur_blk);
     return detect_region_tail(at);
 }
 static int detect_region_tail(double t0) {
@@ -8772,14 +8990,13 @@ static int detect_region_fb(void) {
     /* every pixel, like the screencap detector, so the two can share one reference (2026-09-17); row by row with a sum per
        block column, as that detector reads its rows: the block-by-block walk hopped between eight rows for every block and
        cost 25 to 54 ms a settle on this chip (2026-10-18), a sequential read a fraction of that */
-    { static unsigned sum[BW_MAX];
-      for (unsigned y = 0; y < (unsigned)BH * BLK; y++) {
-          if (y % BLK == 0) memset(sum, 0, sizeof sum);
+    { static unsigned sum[BW_MAX * BH_MAX]; memset(sum, 0, (size_t)BW * BH * sizeof *sum);
+      for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) {
           const unsigned char *row = fb_map + (size_t)y * fb_pitch;
           if (cfg_fb_inval) cache_flush_inval(row, (size_t)SCREEN_W * 4);   /* fb_inval: the GPU's write, not the cache's copy */
-          for (unsigned bx = 0; bx < BW; bx++) { const unsigned char *px = row + (size_t)bx * BLK * 4; unsigned a = 0; for (unsigned k = 0; k < BLK * 4; k += 4) a += px[k] + px[k + 1] + px[k + 2]; sum[bx] += a; }
-          if (y % BLK == BLK - 1) { unsigned by = y / BLK; for (unsigned bx = 0; bx < BW; bx++) cur_blk[by * BW + bx] = (unsigned char)(sum[bx] / (BLK * BLK * 3)); }
-      } }
+          blk_row(sum, 0, SCREEN_W, SCREEN_H, y, row, SCREEN_W);
+      }
+      blk_done(sum, 0, SCREEN_W, SCREEN_H, SCREEN_H, cur_blk); }
     fb_sync(0, 0);
     last_capture_ms = (now() - t0) * 1000;
     int x0 = BW, y0 = BH, x1 = -1, y1 = -1;
@@ -8820,7 +9037,7 @@ static unsigned rect_hash(void) {
 }
 #define SLEEP_IMAGE "/system/etc/booxos/screen_off.gray"   /* 1264x1680 8-bit gray, from downloads/screen_off.png */
 static void draw_sleep_image(void) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     /* Onyx-style sleep screen: paint the image into the composed front buffer (nothing else
        renders while the display is off) and send one full-mode redraw, then freeze */
     if (panel_final) return;
@@ -8923,7 +9140,7 @@ static long ring_sc_dist(const unsigned char *map, unsigned pitch, const unsigne
 }
 static long ebc_frames(void);
 static void src_probe(void) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     const unsigned SQ = 32, px0 = SCREEN_W - 64, py0 = SCREEN_H - 64;
     for (int i = -1; i < FBC_N; i++) {
         unsigned char *map; unsigned pitch; uint32_t id; int fd;
@@ -9381,6 +9598,23 @@ static int plane_grey_pct(void) {
    not, and dithering it only made it look low resolution (2026-10-26). 2: grey content, the 1-bit render (at least
    64 dark pixels and under 30 % of them pure black, as Play's 0 %; or no dark pixels but light greys); 1: black text, a
    plain DU (Settings 62 to 78 %), whose cleanup must be full mode; 0: black and white only, a plain DU draws it exactly. Every 2nd pixel and row: a stroke is 2 px or more. The caller leaves out the keyboard (BookedKeyboard is pure black). */
+/* Go 10.3: waveforms 1 and 4 drive a pixel only to pure black or white, and the driver's own 1-bit flag (0x2000) was never
+   seen working there, so the box is made black and white in the plane for the ioctl's copy and put back right after. */
+static unsigned char *bw_save = NULL; static size_t bw_cap = 0; static unsigned char *bw_dst = NULL;
+static int bw_put(unsigned l, unsigned t, unsigned w, unsigned h) {
+    if (!plot_fb() || l + w > fb_w || t + h > fb_h) return 0;
+    size_t need = (size_t)w * h * 4; if (need > bw_cap) { unsigned char *n = realloc(bw_save, need); if (!n) return 0; bw_save = n; bw_cap = need; }
+    bw_dst = fb_map; fb_sync(1, 1);
+    for (unsigned y = 0; y < h; y++) {
+        unsigned char *row = bw_dst + (size_t)(t + y) * fb_pitch + (size_t)l * 4; memcpy(bw_save + (size_t)y * w * 4, row, (size_t)w * 4);
+        geom_bw(row, w);
+    }
+    fb_sync(0, 1); return 1;
+}
+static void bw_back(unsigned l, unsigned t, unsigned w, unsigned h) {
+    if (fb_map != bw_dst) return;   /* mapped anew meanwhile: that buffer was never edited */
+    fb_sync(1, 1); for (unsigned y = 0; y < h; y++) memcpy(bw_dst + (size_t)(t + y) * fb_pitch + (size_t)l * 4, bw_save + (size_t)y * w * 4, (size_t)w * 4); fb_sync(0, 1);
+}
 static int plane_text_grey(unsigned l, unsigned t, unsigned w, unsigned h) {
     if (!fb_map || !plot_fb()) return 0;
     if (l + w > fb_w) w = fb_w > l ? fb_w - l : 0;
@@ -9838,7 +10072,7 @@ static const char *dc_pass_name(int k) { return k == 1 ? "DU" : k == 2 ? "A2" : 
    with slot 5 pointing away from slot 7 (wbfgld16.py), and it was there before this boot (a file put there later is
    loaded at the next boot, and until then request 6 falls back to GC16, a flash). Decided once. */
 static int gld16_loaded(void) {
-    if (IS_PALMA) return 0;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return 0;   /* Go 7 hardware only (device profile) */
     static int known = -1, known_req = -1;
     if (known >= 0 && known_req == cfg_dark_req) return known;
     known_req = cfg_dark_req;
@@ -9905,6 +10139,17 @@ static void dark_wipe_try(double t) {
    list-wide band (a tapped row's highlight) is held 0.5 s and dropped when the page the tap opens arrives (2026-10-18,
    second trace: such a partial went out through the screenshot path and its gate kept the early paint from the page) */
 static int tap_band_hold(double t, unsigned l, unsigned tp, unsigned w, unsigned h, const char *why) {
+    /* Go 10.3, by day too: a tapped row's grey highlight (a long thin box across the user's width) cost a GC16 of its own,
+       0.5 s in which the page it opens waited (measured 2026-12-24). Typing and the keyguard are left alone. */
+    if (row103_go) return 0;
+    int row103 = IS_GO103 && cfg_go103_row > 0 && !night_theme_now() && !in_keyguard && !keys_tap() && h >= (unsigned)SCREEN_H / 4 && w <= 224 && w >= 48;
+    if (row103 && touch_down_at > 0 && t - touch_down_at < 0.5 && !t_moved) {
+        row103_last = t;   /* a send covers the row only when it is later than the last change in it */
+        if (dark_t0_at > 0) { unsigned x1 = dark_t0_l + dark_t0_w > l + w ? dark_t0_l + dark_t0_w : l + w, y1 = dark_t0_t + dark_t0_h > tp + h ? dark_t0_t + dark_t0_h : tp + h; if (l < dark_t0_l) dark_t0_l = l; if (tp < dark_t0_t) dark_t0_t = tp; dark_t0_w = x1 - dark_t0_l; dark_t0_h = y1 - dark_t0_t; return 1; }
+        row103_at = t; dark_t0_at = t + cfg_go103_row / 1000.0; dark_t0_l = l; dark_t0_t = tp; dark_t0_w = w; dark_t0_h = h; smart_defers++;
+        if (verbose || cfg_send_trace) fprintf(stderr, "epdbridge: %s: a tapped row's highlight %u,%u %ux%u waits %d ms for the page it opens\n", why, l, tp, w, h, cfg_go103_row);
+        return 1;
+    }
     if (!cfg_smart_wait || !night_theme_now() || touch_down_at <= 0 || t - touch_down_at >= 0.8 || w == 0 || h == 0) return 0;
     if (!(w >= (unsigned)SCREEN_W * 6 / 10 && h < (unsigned)SCREEN_H / 4)) return 0;
     if (dark_t0_at > 0) {   /* a band is held already (the plane path's and the screenshot path's settles both see the highlight): one hold, the boxes joined */
@@ -10484,6 +10729,12 @@ static void sc_tick(double t) {
    field's edge, the battery and the sleep screen blink. The status line's ghost came largely from its 80 % alpha and double
    shadow, both gone (tools/patch-systemui-indication.py, overlays/booxos-systemui-cp4a). */
 static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigned width, unsigned height) {
+    /* Go 10.3 (2026-12-24): the lock screen there is Android's own, grey: DU leaves it black and white, so without a finger on it it is painted in GC16 */
+    int kg103 = IS_GO103 && in_keyguard && !full && !t_down && !pen_down && wave_two_tone(wave) && (long)width * height >= (long)SCREEN_W * SCREEN_H / 4;
+    if (kg103) wave = WAVE_GC16;
+    if (go103_du_at > 0 && !full && wave == WAVE_GC16 && !pen_down) {
+        if (now() - go103_du_at > 4.0) go103_du_at = 0; else { left = top = 0; width = SCREEN_W; height = SCREEN_H; }
+    }
     if (cfg_kg_clean && in_keyguard && !kg_cleaning && !full && wave_two_tone(wave) && !night_theme_now() && width && height) {
         if (!kg_clean_at) { kg_l = left; kg_t = top; kg_r = left + width; kg_b = top + height; }
         else { if (left < kg_l) kg_l = left; if (top < kg_t) kg_t = top; if (left + width > kg_r) kg_r = left + width; if (top + height > kg_b) kg_b = top + height; }
@@ -10522,7 +10773,7 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
     }
     /* the stock profile (R4.5): the record for this send, marks included, decided here so every path carries them */
     /* a launcher drag's live paint keeps its own waveform (Regal, ld_regal) and leaves the marks for after the lift (R14.3) */
-    int stock_on = stock_active() && send_src != SRC_RING && !pen_down && !(launcher_drag && t_down); struct stock_send ss; memset(&ss, 0, sizeof ss);
+    int stock_on = stock_active() && !(IS_GO103 && type_sending) && send_src != SRC_RING && !pen_down && !(launcher_drag && t_down); struct stock_send ss; memset(&ss, 0, sizeof ss);
     if (stock_on) {
         /* a requested full over part of the screen (the union's repair of a cut frame) is not the tap clean, which is
            whole-screen GC16: it is decided with no marks, so it keeps its own rectangle and waveform and the marks stay for
@@ -10530,6 +10781,8 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
         int regional_full = full && !(u.left == 0 && u.top == 0 && u.width >= (unsigned)SCREEN_W && u.height >= (unsigned)SCREEN_H);   /* the physical screen, origin included (R11.9) */
         ss = stock_send_rec(stock_cur, regional_full ? 0 : stock_marks, stock_regal16, send_src == SRC_LIVE || (wave_two_tone(wave) && !full && !settled_send && !cleanup_sending), full, wave);
         wave = ss.wave; full = ss.full;
+        if (IS_GO103 && wave == WAVE_A2_REAL && cfg_go103_du) wave = WAVE_A2;   /* see pen_wave */
+        if (kg103) wave = WAVE_GC16;
         if (ss.whole) { u.left = 0; u.top = 0; u.width = SCREEN_W; u.height = SCREEN_H; }   /* the tap clean is the physical screen, not the diagnostic rect (R12.8) */
     }
     if (wave == WAVE_GC16 && !full && cur_dark > 0 && !in_keyguard && !own_ui && u.width >= SCREEN_W / 2) wave = WAVE_REGAL;   /* darkened text pages turn with Regal, the ghost-reducing text waveform the stock reader uses (2026-09-17) */
@@ -10695,7 +10948,8 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
     int deep_trim = cfg_deep_cut > 0 && light_sending && (int)u.waveform_mode == WAVE_DEEP_GC && !pen_down && !PLOTTER_OWNS;
     if (deep_trim) { cut_set(cfg_deep_cut); cut_restore_at = now() + wave_ms(WAVE_DEEP_GC) / 1000.0 + 0.25; deep_cuts++; }   /* put back once the pass is driven (the driver reads it as it drives) */
     else if (cut_restore_at > 0 && !pen_down && !PLOTTER_OWNS && !cut_live_send) { cut_set(cfg_cut_normal); cut_restore_at = 0; }   /* another update before then: every frame for it */
-    double ti0 = now(); int r = eng_ioctl_update(&u); status_forget(); ring_ms[1] = (now() - ti0) * 1000;   /* the driver copies the frame during the ioctl */
+    int bw = IS_GO103 && !full && !edited && !ringed && !pen_down && wave_two_tone((int)u.waveform_mode) && bw_put(u.left, u.top, u.width, u.height);
+    double ti0 = now(); int r = eng_ioctl_update(&u); if (bw) bw_back(u.left, u.top, u.width, u.height); status_forget(); ring_ms[1] = (now() - ti0) * 1000;   /* the driver copies the frame during the ioctl */
     if (stock_on) {   /* the record as the driver got it (R4.19: the trace the device check reads), and the marks spent once accepted */
         if (r == 0 && ss.consumes) { if (stock_marks & STOCK_NEXT_GC16) stock_cleans++; stock_marks = 0; }
         if (verbose || cfg_send_trace) fprintf(stderr, "epdbridge: stock send %s wave=%u full=%u flags=0x%x temp=%d %u,%u %ux%u rc=%d%s\n", stock_names[stock_cur], u.waveform_mode, u.update_mode,
@@ -10730,6 +10984,7 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
             scroll_a2 = 0;
             if (scroll_up > 0) scrolled_since_clean = 0;
         }
+        if (u.width >= (unsigned)SCREEN_W && u.height >= (unsigned)SCREEN_H && !wave_two_tone((int)u.waveform_mode)) go103_du_at = go103_panel_at = 0;   /* and no DU over a quality paint */
         last_sent = t0; last_sent_fr = frs; last_sent_fr_at = t0; ls_l = u.left; ls_t = u.top; ls_w = u.width; ls_h = u.height; ls_at = t0;
         last_sent_fb = fb_open() == 0 ? fb_mapped_id : 0;
         /* A change the daemon painted on a dark page of an app that schedules its own cleans (the reader's options bar
@@ -10777,7 +11032,7 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
         }
         if (hits_strip) bar_dirty = 0;   /* whatever reached the strip after the hold is the final bar */
         if (!pen_down) gate_arm(t0, wave, full, u.left, u.top, u.width, u.height, frs);   /* the fixed gate is a ceiling; the panel's counter can open it sooner (the stylus path keeps its own pacing) */
-        if (!full && settled_send) { vfy_sent = now(); vfy_mark = frs >= 0 ? frs : ebc_frames(); vfy_expect = frames_for(wave); vfy_wave = wave; vfy_l = u.left; vfy_t = u.top; vfy_w = u.width; vfy_h = u.height; vfy_cut = 0; }
+        if (!full && settled_send) { vfy_sent = now(); vfy_mark = frs >= 0 ? frs : ebc_frames(); vfy_expect = IS_GO103 ? go103_frames(wave, panel_temp() + GO103_TEMP_MARGIN) : frames_for(wave); vfy_wave = wave; vfy_l = u.left; vfy_t = u.top; vfy_w = u.width; vfy_h = u.height; vfy_cut = 0; }
         /* settled and quality updates are followed for a supply cut; live two-tone paints are not (a settled paint follows them) */
         if (!pen_down && ((src != SRC_LIVE && src != SRC_TAP) || (src == SRC_LIVE && stock_on))) sc_register(u.update_marker, src, (int)u.waveform_mode, full, u.left, u.top, u.width, u.height, t0, frs);
         else if (frs >= 0) sc_close(t0, frs);
@@ -10797,6 +11052,7 @@ static int refresh_rect(int wave, int full, unsigned left, unsigned top, unsigne
     if (!pen_down && !full && regions && (long)u.width * u.height < (long)SCREEN_W * SCREEN_H / 4) gate *= 0.5;   /* never while writing: a stroke redraws the same small area over and over, so a halved gate collides with the update still driving it */
     if (full && (long)u.width * u.height >= (long)SCREEN_W * SCREEN_H / 2) gate = wave == WAVE_GLD16 ? 0.7 : 1.3;   /* a whole-screen full-mode pass takes longer; an update on top of it stuck the controller. The dark-mode update is 29 frames (0.35 s) plus the supply-off wait: 0.7 keeps the margin without holding the next page turn a second (2026-09-29) */
     if (r == 0 && (!width || (stock_on && ss.whole))) busy_until = t0 + gate;
+    if (r == 0 && !width && IS_GO103 && !full && cfg_go103_gate > 0 && wave_two_tone(wave)) busy_until = ti0 + cfg_go103_gate / 1000.0;   /* from the send, small boxes too: the pace is one DU's 13 frames (153 ms); sent sooner, the driver drops pictures and falls behind */
     if (r == 0 && stock_on && ss.whole) { stock_gate_floor = now() + gate; if (busy_until < stock_gate_floor) busy_until = stock_gate_floor; }   /* from the send, not the entry; no caller's own gate may end it sooner (R14.1, R16.4) */   /* strips set the gate once, in refresh(); a send stock promoted to the whole-screen tap clean takes that clean's gate whoever called (R13.2) */
     if (verbose || r < 0 || offlog) fprintf(stderr, "epdbridge: %srefresh wave=%d full=%d rect=%u,%u %ux%u cap=%.0fms ret=%d %s bypass=%d\n", offlog ? "power off: " : "", (int)u.waveform_mode, full, u.left, u.top, u.width, u.height, last_capture_ms, r, r < 0 ? strerror(errno) : "", hold_bypass);
     return r;
@@ -10830,7 +11086,7 @@ static int refresh_union_full_(int only_two_tone) {
 }
 
 static int scroll_scope(void) {
-    return scroll_finish_ms > 0 && idle_clean_s > 0 && !IS_PALMA && front_mode() == MODE_FAST
+    return scroll_finish_ms > 0 && idle_clean_s > 0 && IS_GO7 && front_mode() == MODE_FAST
         && regions == 2 && live_updates && wave_live == WAVE_A2_REAL && cfg_wave_dither == 1
         && wave_small == WAVE_GC16 && (wave_big == WAVE_GC16 || wave_big == WAVE_DEEP_GC) && !a2_full && full_every == 0
         && !sys_dark_on() && !dark_page_mode && cfg_flash_changed != 2
@@ -10891,7 +11147,7 @@ static int drm_prop_id(uint32_t obj, uint32_t type, const char *name, uint64_t *
 static uint32_t own_fb_id = 0, own_conn = 0, own_crtc = 0, own_mode_blob = 0; static int own_crtc_idx = -1; static const char *frame_path = POWERED_OFF_PGM;
 /* A buffer of our own on the panel's CRTC. Returns 0 with fb_map/fb_w/fb_h/fb_pitch set. */
 static int own_fb(int probe) {
-    if (IS_PALMA) return -1;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return -1;   /* Go 7 hardware only (device profile) */
     uint32_t crtcs[16], conns[16], encs[16], fbs[16];
     struct drm_mode_card_res res; memset(&res, 0, sizeof res);
     if (ioctl(drm, DRM_IOCTL_MODE_GETRESOURCES, &res) < 0) { fprintf(stderr, "epdbridge: --frame: GETRESOURCES: %s\n", strerror(errno)); return -1; }
@@ -10951,7 +11207,7 @@ static int own_fb(int probe) {
 }
 /* The planes that can reach our CRTC: the PRIMARY one first, then plane 89 (where Android's composer puts its layer). */
 static int own_planes(uint32_t *out, int max) {
-    if (IS_PALMA) return 0;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return 0;   /* Go 7 hardware only (device profile) */
     uint32_t planes[64]; struct drm_mode_get_plane_res pr; memset(&pr, 0, sizeof pr);
     ioctl(drm, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr); if (pr.count_planes > 64) pr.count_planes = 64; pr.plane_id_ptr = (uintptr_t)planes;
     if (ioctl(drm, DRM_IOCTL_MODE_GETPLANERESOURCES, &pr) < 0) return 0;
@@ -10972,7 +11228,7 @@ static int own_planes(uint32_t *out, int max) {
    prev_plane: a plane to take off the CRTC in the same commit (0: none). */
 static struct ebc_update own_upd;
 static int own_commit_box(uint32_t plane, uint32_t prev_plane, unsigned l, unsigned t, unsigned w, unsigned h, unsigned mode) {
-    if (IS_PALMA) return -1;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return -1;   /* Go 7 hardware only (device profile) */
     memset(&own_upd, 0, sizeof own_upd);
     own_upd.left = l; own_upd.top = t; own_upd.width = w; own_upd.height = h;
     own_upd.waveform_mode = WAVE_GC16; own_upd.update_mode = mode; own_upd.update_marker = ++marker; own_upd.temp = 24;
@@ -11108,7 +11364,7 @@ static void charge_state(char *status, size_t sn, int *plugged, int *cap) {
 /* The line (or the picture as it was, word -1) into the band and onto the panel: one GC16 partial of the box, by
    commit on the frame's plane like the frame itself, by ioctl if a commit is taken and not driven. 1 = driven. */
 static int charge_send(int word, int cap, const char *why) {
-    if (IS_PALMA) return -1;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return -1;   /* Go 7 hardware only (device profile) */
     static unsigned char cell[CHARGE_W * CHARGE_GLYPH_H];
     int drawn = charge_compose(cell, CHARGE_W, word, cap);
     if (frame_src == 1) fb_sync(1, 1);
@@ -11194,7 +11450,7 @@ static int off_theme_light_file(double wait) {
     return !strncmp(w, "light", 5);
 }
 static int frame_main(const char *path, int wait_epdc) {
-    if (IS_PALMA) return 1;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return 1;   /* Go 7 hardware only (device profile) */
     frame_path = path;
     int probe = getenv("FRAME_PROBE") != NULL; fb_debug = getenv("FB_DEBUG") != NULL;
     for (int i = 0; i < 100 && open_all() < 0; i++) { if (ebc >= 0) close(ebc); if (drm >= 0) close(drm); ebc = drm = -1; usleep(100000); }
@@ -11309,7 +11565,7 @@ static void *night_probe(void *a) {
 #define RA_INI_SRC "/data/local/onyx/WCNSS_qcom_cfg.ini"
 #define RA_INI_DST "/vendor/etc/wifi/WCNSS_qcom_cfg.ini"
 static void ra_ini_mount(void) {
-    if (IS_PALMA) return;   /* Go 7 hardware only (device profile) */
+    if (!IS_GO7) return;   /* Go 7 hardware only (device profile) */
     FILE *o = fopen("/data/local/onyx/epd.override", "r"); int on = 1;
     if (o) { char l[160]; while (fgets(l, sizeof l, o)) if (!strncmp(l, "ra_ini=", 7)) on = atoi(l + 7) != 0; fclose(o); }
     if (!on) { fprintf(stderr, "epdbridge: ra_ini=0: the vendor Wi-Fi ini stays as it is\n"); return; }
@@ -11352,7 +11608,7 @@ static void eng_state_save(double t, int force, const char *why) {
     eng_s.gen++; eng_s.mode_at_save = (uint32_t)cfg_engine_mode; eng_s.failures = eng_failures; eng_state_seal(&eng_s, fp);
     int fd = open(ENG_STATE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); int ok = 0;
     if (fd >= 0) { ok = write(fd, &eng_s, sizeof eng_s) == (ssize_t)sizeof eng_s; if (fsync(fd) < 0) ok = 0; close(fd); if (ok) ok = rename(ENG_STATE_FILE ".tmp", ENG_STATE_FILE) == 0; }
-    if (ok) { eng_saves++; eng_last_save = t; eng_state_valid = 1; } else { unlink(ENG_STATE_FILE ".tmp"); fprintf(stderr, "epdbridge: engine: state save failed: %s\n", strerror(errno)); }
+    if (ok) { eng_saves++; eng_last_save = t; eng_state_valid = 1; } else { eng_last_save = t;   /* the next try in 10 min: it was made on every pass of the loop */ int e = errno; unlink(ENG_STATE_FILE ".tmp"); errno = e; fprintf(stderr, "epdbridge: engine: state save failed: %s\n", strerror(errno)); }
     if (verbose || force) fprintf(stderr, "epdbridge: engine: state %s (%s, gen %u)\n", ok ? "saved" : "not saved", why, eng_s.gen);
     pthread_mutex_unlock(&eng_m);
 }
@@ -11393,7 +11649,7 @@ static int eng_ioctl_update(struct ebc_update *u) {
     int rc = ebc_send(ebc, u);
     if (rc >= 0) {   /* the coordinator's ledger: every update, whichever path sent it (the pen's tiles too) */
         int fullm = u->update_mode == UPD_FULL && !(u->flags & 0x8000u);
-        int fr = frames_for((int)u->waveform_mode); if ((int)u->waveform_mode == WAVE_A2 && !fullm) fr = 16;
+        int fr = frames_for((int)u->waveform_mode); if (IS_GO7 || IS_PALMA) if ((int)u->waveform_mode == WAVE_A2 && !fullm) fr = 16;
         pthread_mutex_lock(&eng_m);
         coord_submit_tag(&coord_c, now(), send_src, (int)u->waveform_mode, fullm, fr, crect_make((int)u->left, (int)u->top, (int)u->width, (int)u->height), u->update_marker);
         if (!(coord_two_tone((int)u->waveform_mode) && !fullm)) {   /* dc_over_fast: when the last grey or full update is surely driven */
@@ -11541,7 +11797,7 @@ int main(int argc, char **argv) {
     { const char *forced = NULL; for (int i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], "--device")) forced = argv[i + 1];
       device_profile_select(forced); }   /* before anything touches hardware, the helpers included */
     rect_w = rw = SCREEN_W; rect_h = rh = SCREEN_H; lf_w = SCREEN_W; lf_h = SCREEN_H;
-    if (IS_PALMA) rot_off = 3;
+    if (LANDSCAPE_PANEL) rot_off = 3;
     if (argc >= 2 && !strcmp(argv[1], "--drm-props")) return drm_props_main();
     if (argc < 2 || (argc == 3 && !strcmp(argv[1], "--device"))) ra_ini_mount();   /* the service start only, not the --frame / --drm-props helpers */
     if (argc >= 3 && !strcmp(argv[1], "--frame")) {
@@ -11559,6 +11815,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--wave-live") && i + 1 < argc) wave_live = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--wave-small") && i + 1 < argc) wave_small = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--wave-big") && i + 1 < argc) wave_big = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--panel-only")) panel_only = 1;
         else if (!strcmp(argv[i], "--device") && i + 1 < argc) i++;   /* taken by device_profile_select */
         else { fprintf(stderr, "usage: epdbridge [-v] [--scheme N] [--full-every N] [--poll ms] [--settle ms] [--burst ms] [--burst-full N] [--wave-live W] [--wave-small W] [--wave-big W]\n"); return 1; }
     }
@@ -11567,6 +11824,12 @@ int main(int argc, char **argv) {
     { /* log straight into the kernel ring (init's stdio_to_kmsg left us on /dev/null) */
       write_str("/proc/sys/kernel/printk_devkmsg", "on\n");   /* /dev/kmsg is rate-limited to ~10 lines per 5 s by default: verbose logs were silently dropped */
       int k = open("/dev/kmsg", O_WRONLY | O_CLOEXEC); if (k >= 0) { dup2(k, 2); close(k); static char logbuf[2048]; setvbuf(stderr, logbuf, _IOLBF, sizeof logbuf); } }   /* musl gives stderr a tiny buffer: long lines were reaching kmsg in fragments */
+    if (IS_GO103) mkdir("/data/local/onyx", 0755);   /* the engine's own files */
+    if (IS_GO103) {   /* one program drives the panel: the trial's go103-panel takes the same lock */
+        int lk = open("/data/local/tmp/panel.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        if (lk >= 0 && flock(lk, LOCK_EX | LOCK_NB) != 0) { fprintf(stderr, "epdbridge: another program holds the panel lock: nothing done\n"); return 3; }
+        marker = (unsigned)(getpid() * 7919 + time(NULL) % 100000) & 0x3ffffff;   /* not the numbers a run before this one used */
+    }
     while (open_all() < 0) { if (ebc >= 0) close(ebc); if (drm >= 0) close(drm); ebc = drm = -1; sleep(1); if (stop) return 0; }
     alarm(45);   /* watchdog: SIGALRM default action ends the process; init restarts a non-oneshot service */
     boot_hold = (system("/system/bin/getprop sys.boot_completed | /system/bin/grep -q 1") != 0);   /* started during boot (not a bridge restart): hold the panel on the logo */
@@ -11588,9 +11851,10 @@ int main(int argc, char **argv) {
     /* Always assert the safe scheme at startup. If a previous instance died while holding the
        handwriting scheme with no guard (a power cut, say), this is what puts the panel back. */
     { int r = ebc_scheme(ebc, scheme); fprintf(stderr, "epdbridge: update scheme %d ret=%d\n", scheme, r); }
-    if (!IS_PALMA) { write_str(TP_STYLUS, "1"); fprintf(stderr, "epdbridge: touch enable written\n"); }
+    if (IS_GO7) { write_str(TP_STYLUS, "1"); fprintf(stderr, "epdbridge: touch enable written\n"); }
     coord_init(&coord_c, SCREEN_W, SCREEN_H); ed_init(&ed_s, cfg_type_quiet_ms / 1000.0); memset(&car_s, 0, sizeof car_s);
     trigger_init();
+    if (IS_GO103) cfg_pen_pause_full = 0;   /* no flash of the written area after a pause (the owner, first run); before the file, which may set it */
     eng_started = now(); eng_state_load(); load_conf(); vblank_tick(); deep_state_restore(); gms_doze_tick(); apply_mode(mode_default); keys_open(); uinput_open(); state_write();
     /* No ering_open() here: the ring belongs to whichever app is in front, and at boot that is
        nobody. ering_tick() attaches when one appears. */
@@ -11660,7 +11924,9 @@ int main(int argc, char **argv) {
            drag at all (2026-09-17: the light and the config changed, the hash never did), so ask SurfaceFlinger
            for the frame instead. A screencap costs ~200 ms of the loop, so only twice a second, and only while
            a finger is down, just lifted, or the config just changed (a slider writes it on every step). */
-        if (!changed && own_ui && !screen_off && !sleeping && t - own_probe_at >= 0.5 && !(t_down && t_moved && t_vert)
+        /* Go 10.3: not for a finger that was lifted before the page came up. The swipe that opens the Quick Panel is one: its
+           screencap held the panel's first drawing back by 0.4 s (2026-12-24). */
+        if (!changed && own_ui && !screen_off && !sleeping && !(IS_GO103 && (go103_panel_at > 0 || (!t_down && t_last_ev < fg_event_at))) && t - own_probe_at >= 0.5 && !(t_down && t_moved && t_vert)
             && ((t_down && !t_moved) || (!t_down && t - t_last_ev < 1.0) || t - conf_changed_at < 1.0)) {   /* not during a list scroll: those flip buffers and paint once on release */
             own_probe_at = t;
             force_sc = 1; int d = detect_region(); force_sc = 0;
@@ -11777,7 +12043,7 @@ int main(int argc, char **argv) {
             int stock_live_now = 0;
             if (stock_active() && booted && !pen_down && !launcher_drag && !own_live) {
                 /* the drag window runs from the last changed frame of the drag, the fling after the lift included (R4.17) */
-                if (last_frame > stock_drag_frame_at && ((t_down && t_moved) || (stock_drag_frame_at > 0 && last_frame - stock_drag_frame_at < STOCK_DRAG_HOLD_MS / 1000.0 && stock_lift_at > 0 && last_frame - stock_lift_at < 3.0))) stock_drag_frame_at = last_frame;   /* a fling extends it for 3 s after the lift at most (an endless animation is not a fling) */
+                if (last_frame > stock_drag_frame_at && ((t_down && t_moved) || (stock_drag_frame_at > 0 && last_frame - stock_drag_frame_at < drag_hold_ms() / 1000.0 && stock_lift_at > 0 && last_frame - stock_lift_at < 3.0))) stock_drag_frame_at = last_frame;   /* a fling extends it for 3 s after the lift at most (an endless animation is not a fling) */
                 live_now = stock_live_now = stock_live(stock_cur, cfg_stock_drag_speed, t_down && t_moved, (long)(t * 1000), stock_window_open(t) ? (long)(stock_drag_frame_at * 1000) : 0);
             }
             stock_in_drag = stock_live_now && stock_cur != STOCK_SPEED;
@@ -11789,6 +12055,7 @@ int main(int argc, char **argv) {
             int list_motion = (t_down || (scroll_up > 0 && finger_motion(t))) && scroll_scope();
             if (list_motion && cfg_cut_live > 0 && live_every > wave_ms(WAVE_A2_REAL) / 1000.0)   /* the faster pace only with trimmed passes (cut_live): untrimmed A2 takes ~405 ms */
                 live_every = wave_ms(WAVE_A2_REAL) / 1000.0;
+            if (IS_GO103 && stock_live_now && live_every > 0.03) live_every = 0.03;   /* the gate is the pace */
             if (own_live) live_every = 0.05;   /* a slider thumb: the waveform gate is the only pace */
             if (pen_down) {
                 if (!live_now) dbg_livenow++;
@@ -11807,7 +12074,7 @@ int main(int argc, char **argv) {
                     live_now ? "" : " not live (live=0, a hold or the switch quiet)", t - last_live > live_every ? "" : " paced", t >= busy_until ? "" : " gated", driver_busy(t) ? " driver busy" : "",
                     last_live > 0 ? (t - last_live) * 1000 : 0.0, busy_until > t ? (busy_until - t) * 1000 : 0.0, t_down ? "down" : "lifted"); }
             if (live_now && cfg_app_live && pen_down && ering && owned_pkg(fg_pkg) && ering_fast_at >= pen_down_at) { live_now = 0; app_live_skips++; }   /* app_live: see its declaration */
-            if (live_now && t - last_live > live_every && t >= busy_until && !driver_busy(t)) {
+            if (live_now && t - last_live > live_every && t >= busy_until && ((IS_GO103 && cfg_go103_free && stock_live_now) || !driver_busy(t))) {
                 int have = !regions || (pre_merged ? pending : detect_merge());   /* the blink check already captured this frame */
                 if (lt && !have) { live_trace_at = t; fprintf(stderr, "epdbridge: live: frame %d at +%.0f ms of the burst, not painted: no changed region\n", burst, (t - burst_t0) * 1000); }
                 if (pen_down && !have) dbg_noregion++;
@@ -12163,7 +12430,13 @@ int main(int argc, char **argv) {
         /* smart_wait: the tap transient's partial, held 120 ms */
         if (dark_t0_at > 0 && t >= dark_t0_at) {
             dark_t0_at = 0;
-            if (dirty || dc_l >= 0 || screen_off || sleeping) { smart_drops++; if (verbose || cfg_send_trace) fprintf(stderr, "epdbridge: dark_tiers: the held partial dropped: the screen moved on\n"); }
+            if (row103_at > 0) {   /* no detector knows of the change any more: it waits for the panel, and is dropped only when a later send covered it */
+                int covered = ls_at > row103_last && ls_l <= dark_t0_l && ls_t <= dark_t0_t && ls_l + ls_w >= dark_t0_l + dark_t0_w && ls_t + ls_h >= dark_t0_t + dark_t0_h;
+                if (covered || screen_off || sleeping || t - row103_at > 3.0) { smart_drops++; row103_at = 0; }
+                else if (t < busy_until || driver_busy(t) || (dirty && t - row103_at < 1.0)) dark_t0_at = t + 0.03;
+                else { row103_go = 1; int rp = refresh_rect(wave_small, 0, dark_t0_l, dark_t0_t, dark_t0_w, dark_t0_h); row103_go = 0; if (rp == 0) row103_at = 0; else dark_t0_at = t + 0.03; }
+            }
+            else if (dirty || dc_l >= 0 || screen_off || sleeping) { smart_drops++; if (verbose || cfg_send_trace) fprintf(stderr, "epdbridge: dark_tiers: the held partial dropped: the screen moved on\n"); }
             else if (t >= busy_until && !driver_busy(t)) { int rp = refresh_rect(wave_small, 0, dark_t0_l, dark_t0_t, dark_t0_w, dark_t0_h); if (verbose || cfg_send_trace) fprintf(stderr, "epdbridge: dark_tiers: the held partial sent (rc %d)\n", rp); }
             else dark_t0_at = t + 0.03;   /* the panel is not free: a little later */
         }
@@ -12257,6 +12530,19 @@ int main(int argc, char **argv) {
             else if (pending || !regions) { int rr = refresh(wave_small, 0); if (rr == 0) { pending = 0; fprintf(stderr, "epdbridge: settled while the gate was running, painted after it\n"); } else if (rr == -2) settle_retry = 1; }
         }
         if (__atomic_exchange_n(&qs_done, 0, __ATOMIC_ACQ_REL) && hold_paint_on_expiry && hold_until > t + 0.25) hold_until = t + 0.25;   /* an app tile's click went through: what it left is painted once the shade has closed */
+        /* Go 10.3 (the owner: "the quick setting takes ages to appear"): the settle painted the panel 0.5 s after it was up, in GC16.
+           It is black on white: shown at once in DU; the settle's quality paint follows as before and takes what DU leaves. */
+        if (go103_panel_at > 0) {
+            if (screen_off || sleeping || pen_down || t - go103_panel_at > 0.8) go103_panel_at = 0;
+            else if (!strcmp(fg_pkg, "com.bookedos.epdsettings") /* the launcher can report itself once more in between: waited out */ && last_frame > go103_panel_asked && (t - last_frame > 0.03 || t - go103_panel_at > 0.12) && t >= busy_until && !driver_busy(t) && plot_fb() && fb_map) {
+                double since = t - go103_panel_at;
+                struct ebc_update u; memset(&u, 0, sizeof u); u.width = SCREEN_W; u.height = SCREEN_H; u.waveform_mode = WAVE_A2; u.update_mode = UPD_PARTIAL; u.temp = 0x1000; u.update_marker = ++marker;
+                int bw = bw_put(0, 0, SCREEN_W, SCREEN_H);   /* DU leaves greys undriven and the driver counts them as drawn: black and white for its copy, the quality paint brings the greys */
+                int rc = eng_ioctl_update(&u); if (bw) bw_back(0, 0, SCREEN_W, SCREEN_H);
+                status_forget(); dirty = 1; if (rc == 0) { go103_panel_at = 0; go103_du_at = t; busy_until = now() + 0.3; } else drv_busy_next = t + 0.03;
+                fprintf(stderr, "epdbridge: quick panel shown in DU %.0f ms after its window (rc %d)\n", since * 1000, rc);
+            }
+        }
         if (hold_paint_on_expiry && hold_until > 0 && t >= hold_until) { hold_until = 0; hold_paint_on_expiry = 0; dirty = 1; fprintf(stderr, "epdbridge: hold ran out without its release event, painting what is there\n"); }
         if (unlock_hold_cap > 0) {
             if (t >= unlock_hold_cap) { unlock_hold_cap = 0; hold_until = 0; want_full = 1; late_full_at = t + 1.2; boot_home_wait = 0; wake_flash = cfg_wake_clean && !selfclean_pkg(fg_pkg); fprintf(stderr, "epdbridge: unlock: hold capped, painting what is there\n"); }
@@ -12500,7 +12786,7 @@ int main(int argc, char **argv) {
                 /* light_sys: Dark theme off, the system's own screen (or SystemUI over it), a big change, no finger on the
                    glass, no typing, no clean in the last second: the whole screen in GC16 full, once */
                 int rr;
-                int caret_like = !own_ui && rw <= 48 && rh <= 160 && rh >= rw * 2, caret_rep = caret_like && caret_same(rx, ry, rw, rh, t);
+                int caret_like = !own_ui && caret_like_box(rw, rh), caret_rep = caret_like && caret_same(rx, ry, rw, rh, t);
                 int caret = cfg_caret_skip && caret_rep && !keys_now;
                 int type_du = !caret && keys_now && cfg_type_wave > 0 && !sys_dark_on() && !dark_page_mode && !switch_full_next;
                 if (caret) { rr = 0; caret_skips++; if (cfg_send_trace) fprintf(stderr, "epdbridge: caret_skip: %u,%u %ux%u blinked again, not painted\n", rx, ry, rw, rh); }
@@ -12555,6 +12841,7 @@ int main(int argc, char **argv) {
                     else { sc_checked = 1; d2 = 1; rx = 0; ry = 0; rw = SCREEN_W; rh = SCREEN_H; secure_paints++; secure_look_at = t + 0.6;
                            if (verbose || cfg_send_trace) fprintf(stderr, "epdbridge: settle: secure window, the whole page from the plane\n"); }
                 }
+                else if (IS_GO103 && cfg_go103_plane && !own_ui && t_last_ev > 0 && t - t_last_ev < GO103_PLANE_S) { if (cfg_sc_recheck) sc_recheck_at = t_last_ev + GO103_PLANE_S + 0.1; }   /* the plane's own diff has just run and found nothing; the screenshot waits until the fingers rest */
                 else if (t - sc_check_last > (plane_trusted() ? cfg_sc_trust_s : 1.0) || (owned_pkg(fg_pkg) && !plane_trusted())) { sc_check_last = t; sc_recheck_at = 0; sc_checked = 1; force_sc = 1; { double m0 = now(); d2 = detect_region(); st_merge_ms = (now() - m0) * 1000; st_path = 2; } force_sc = 0; sc_found = d2;
                     if (d2 && t < ring_page_until) {
                         /* page_narrow (see page_ref_take): held against the picture the app's update put on the panel */
@@ -12603,7 +12890,7 @@ int main(int argc, char **argv) {
                            build (early_cap sends each keystroke's frame 50 ms after it lands), so the blink filter and the DU
                            typing paints live here; a DU paint also gates the next one behind its own 16 frames, so fast typing
                            coalesces instead of abandoning the pass under way */
-                        else if (!own_ui && rw <= 48 && rh <= 160 && rh >= rw * 2 && caret_same(rx, ry, rw, rh, t) && cfg_caret_skip && !keys_now) { rr = 0; caret_skips++; if (cfg_send_trace) fprintf(stderr, "epdbridge: caret_skip: %u,%u %ux%u blinked again, not painted\n", rx, ry, rw, rh); }
+                        else if (!own_ui && caret_like_box(rw, rh) && caret_same(rx, ry, rw, rh, t) && cfg_caret_skip && !keys_now) { rr = 0; caret_skips++; if (cfg_send_trace) fprintf(stderr, "epdbridge: caret_skip: %u,%u %ux%u blinked again, not painted\n", rx, ry, rw, rh); }
                         else if (keys_now && cfg_type_wave > 0 && !sys_dark_on() && !dark_page_mode && !switch_full_next) {
                             rr = type_paint(t, rx, ry, rw, rh);
                             if (rr == 0) { if (cfg_send_trace) fprintf(stderr, "epdbridge: type_wave: %u,%u %ux%u in DU while the keys come\n", rx, ry, rw, rh); }
@@ -12656,14 +12943,14 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        events_tick(t); keys_tick(t); buttons_tick(t); cover_tick(t);
+        go103_screen_tick(); events_tick(t); keys_tick(t); buttons_tick(t); cover_tick(t);
         /* enhancement housekeeping: the driver's invert follows the front app; a trial ends after 6 s */
         if (enh_trial_until > 0 && t >= enh_trial_until) { enh_trial_until = 0; enh_resolve(); fprintf(stderr, "epdbridge: enhance trial over\n"); }
-        if (!IS_PALMA && cur_invert != applied_invert && !sleeping && !screen_off) { applied_invert = cur_invert; int fd = open("/sys/class/sepdc/debug/night_mode", O_WRONLY | O_CLOEXEC); if (fd >= 0) { unsigned char b = (unsigned char)cur_invert; ssize_t wr = write(fd, &b, 1); (void)wr; close(fd); } want_full = 1; flash_owed = 1; fprintf(stderr, "epdbridge: panel invert %d\n", cur_invert); }
+        if (IS_GO7 && cur_invert != applied_invert && !sleeping && !screen_off) { applied_invert = cur_invert; int fd = open("/sys/class/sepdc/debug/night_mode", O_WRONLY | O_CLOEXEC); if (fd >= 0) { unsigned char b = (unsigned char)cur_invert; ssize_t wr = write(fd, &b, 1); (void)wr; close(fd); } want_full = 1; flash_owed = 1; fprintf(stderr, "epdbridge: panel invert %d\n", cur_invert); }
         if (TICK_DUE(80, 0)) { alarm(45); clearerr(stderr);   /* a loop stalled 45 s dies and is restarted by init; a failed log write must not silence us for good */
             if (TICK_DUE(2400, 0)) { int k = open("/dev/kmsg", O_WRONLY | O_CLOEXEC); if (k >= 0) { dup2(k, 2); close(k); } }
             pen_pump();
-            double c0 = now(); load_conf(); sec(2, now() - c0); vblank_tick(); gms_doze_tick(); pen_pump(); double t1 = now(); if (t - events_seen > 3.0) foreground_tick(); double t2 = now(); sec(3, t2 - t1); if (t - events_seen > 3.0) screen_state_tick(); double t3 = now(); sec(4, t3 - t2);
+            double c0 = now(); load_conf(); sec(2, now() - c0); vblank_tick(); gms_doze_tick(); pen_pump(); double t1 = now(); if (t - events_seen > 3.0 || (IS_GO103 && in_keyguard)) foreground_tick(); double t2 = now(); sec(3, t2 - t1); if (t - events_seen > 3.0) screen_state_tick(); double t3 = now(); sec(4, t3 - t2);
             health_tick(); pen_pump(); double h1 = now(); sec(6, h1 - t3);
             first_boot_defaults(); skip_swipe_tick(); anim_off_tick(); theme_tick(t); pen_pump(); double h2 = now(); sec(7, h2 - h1);
             services_tick(t); pen_pump(); double h3 = now(); sec(8, h3 - h2);
@@ -12805,10 +13092,10 @@ int main(int argc, char **argv) {
             else { int was_wake = wake_now && want_full == 1;
             int r = want_full == 1 ? refresh(was_wake ? cfg_wake_wave : wave_big, 1) : refresh_union_full(a2_due && !want_clean);
             if (r == 0 && was_wake) {   /* wake_wave: the clean's picture is the glass now; the switch clean that followed has nothing left */
-                if (sc_pix && plane_snapshot_new(sc_pix)) { sc_pix_ok = 1; sc_pix_at = now(); light_ref_from(sc_pix); }
+                if (sc_pix && (IS_GO103 ? plane_copy(sc_pix) : plane_snapshot_new(sc_pix))) { sc_pix_ok = 1; sc_pix_at = now(); light_ref_from(sc_pix); }
                 light_sys_at = t; light_second_at = 0; switch_full_next = 0; light_retry_at = 0; busy_until = now() + wave_gate(cfg_wake_wave);
                 fprintf(stderr, "epdbridge: wake: one whole-screen clean in wave %d, the glass reference taken from it\n", cfg_wake_wave);
-                wake2_at = cfg_wake_wave2 ? busy_until : 0;
+                wake2_at = cfg_wake_wave2 && !IS_GO103 ? busy_until : 0;   /* Go 10.3: wave 12 goes out as GC16, a second one is only a second flash */
             }
             if (r == 0) { if (verbose) fprintf(stderr, "epdbridge: %s clean\n", want_full == 1 ? "whole-screen" : "idle/switch"); want_full = 0; want_clean = 0; scrolled_since_clean = 0; wake_flash = 0;
                 /* a whole-screen repaint of a dark page (a rotation): the dark clean over the whole screen follows, the quick passes if dark_push (2026-10-01, the owner's ask) */

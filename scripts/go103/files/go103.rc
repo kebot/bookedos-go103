@@ -1,0 +1,71 @@
+# Trial guard and start markers. `start` runs in init.rc, right before apexd-bootstrap.
+service go103-watch /system/bin/go103-trialguard watch
+    user root
+    group root log
+    oneshot
+    disabled
+    seclabel u:r:phhsu_daemon:s0
+
+on init
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark init
+
+on fs
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark fs
+
+on post-fs
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark post-fs
+
+on post-fs-data
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark post-fs-data
+
+on zygote-start
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark zygote-start
+
+on boot
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark boot
+
+on property:sys.boot_completed=1
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark boot_completed
+
+on property:init.svc.adbd=running
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark adbd
+
+on property:init.svc.surfaceflinger=running
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark surfaceflinger
+    exec_background u:r:su:s0 root -- /system/bin/go103-onepicture.sh
+
+on property:sys.shutdown.requested=*
+    exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark shutdown
+
+# The display engine. It starts once Android is up and is started again, at most twice a minute, if it dies. --panel-only:
+# no Android setting, key or power command. `touch /data/local/tmp/panel.stop` stops every update at once.
+# u:r:su:s0: as phhsu_daemon its `screencap` hung (2026-12-24). Trial v2; v1 started it by hand.
+service go103-epd /system/bin/epdbridge --device go103 --panel-only
+    user root
+    group root graphics input system log
+    seclabel u:r:su:s0
+    stdio_to_kmsg
+    restart_period 30
+    disabled
+
+on property:sys.boot_completed=1
+    start go103-epd
+
+# the black and white look, once at the first start (phh-on-boot.sh starts it)
+service go103-look /system/bin/sh /system/bin/go103-look.sh first
+    user root
+    group root
+    seclabel u:r:su:s0
+    disabled
+    oneshot
+
+# settings changed since the first build, each once (go103-steps.sh)
+service go103-steps /system/bin/sh /system/bin/go103-steps.sh
+    user root
+    group root
+    seclabel u:r:su:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start go103-steps

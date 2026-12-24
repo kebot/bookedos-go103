@@ -176,19 +176,31 @@ class QuickAdjustActivity : Activity() {
     private fun render() {
         list.removeAllViews()
         rows.forEachIndexed { i, name ->
-            val sel = i == row
+            if (go103Device && (i == 1 || i == 2)) return@forEachIndexed   // no front light
+            val sel = !go103Device && i == row
             val r = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14))
                 background = GradientDrawable().apply { cornerRadius = dp(10).toFloat(); setStroke(dp(if (sel) 4 else 2), ink); setColor(if (sel && editing) ink else paper) }
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
-                setOnClickListener { row = i; if (i >= 5) activate() else if (!editing) activate() else { editing = false; rowOriginal = null; render() } }
+                setOnClickListener { if (go103Device && i < 5) return@setOnClickListener   // its − and + do it
+                    row = i; if (i >= 5) activate() else if (!editing) activate() else { editing = false; rowOriginal = null; render() } }
             }
             val fg = if (sel && editing) paper else ink
             r.addView(TextView(this).apply { text = name; textSize = 20f; setTextColor(fg); typeface = if (sel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT; layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) })
-            r.addView(TextView(this).apply { text = value(i); textSize = 20f; setTextColor(fg); typeface = Typeface.DEFAULT_BOLD })
+            if (go103Device && i < 5) r.addView(stepKey("\u2212", "$name: previous", i, false))
+            r.addView(TextView(this).apply { text = value(i); textSize = 20f; setTextColor(fg); typeface = Typeface.DEFAULT_BOLD
+                if (go103Device && i < 5) { gravity = Gravity.CENTER; layoutParams = LinearLayout.LayoutParams(dp(300), LinearLayout.LayoutParams.WRAP_CONTENT) } })
+            if (go103Device && i < 5) r.addView(stepKey("+", "$name: next", i, true))
             list.addView(r)
         }
-        status.text = if (editing) "Tap: change · Hold: keep · Both: put back" else "Tap: move · Hold: open"
+        status.text = if (go103Device) "Changes apply at once. Cancel puts everything back." else if (editing) "Tap: change · Hold: keep · Both: put back" else "Tap: move · Hold: open"
+    }
+    /** The Go 10.3 has no side buttons: − and + on each row. One press opens the row, steps it and closes it, so the undo state is the buttons' own. */
+    private fun stepKey(sign: String, what: String, i: Int, up: Boolean) = TextView(this).apply {
+        text = sign; textSize = 26f; setTextColor(ink); gravity = Gravity.CENTER; contentDescription = what
+        background = GradientDrawable().apply { cornerRadius = dp(8).toFloat(); setStroke(dp(2), ink); setColor(paper) }
+        layoutParams = LinearLayout.LayoutParams(dp(72), dp(52))
+        setOnClickListener { row = i; editing = false; activate(); step(i, up); editing = false; rowOriginal = null; render() }
     }
     private fun activate() {
         when (row) {
@@ -212,6 +224,7 @@ class QuickAdjustActivity : Activity() {
         else cancelAll()
     }
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (go103Device) { if (keyCode == KeyEvent.KEYCODE_ESCAPE) { cancelAll(); return true }; return super.onKeyDown(keyCode, event) }   // Back keeps, as Done does
         when (keyCode) {
             KeyEvent.KEYCODE_VOLUME_UP -> { if (editing) step(row, true) else { row = (row - 1).coerceAtLeast(0); render() }; return true }
             KeyEvent.KEYCODE_VOLUME_DOWN -> { if (editing) step(row, false) else { row = (row + 1).coerceAtMost(rows.size - 1); render() }; return true }

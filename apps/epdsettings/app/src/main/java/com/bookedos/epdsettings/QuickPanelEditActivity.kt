@@ -70,7 +70,7 @@ class QuickPanelEditActivity : Activity() {
 
     /** Every app's Quick Settings tile on the device (this app's own are the panel's built-ins), by panel key. */
     private val appTiles: Map<String, android.content.pm.ServiceInfo> by lazy {
-        try {
+        if (go103Device) emptyMap() else try {   // the Go 10.3: clicking one shuts Android's own pull-down (qs_click_thread)
             packageManager.queryIntentServices(Intent("android.service.quicksettings.action.QS_TILE"), 0).mapNotNull { it.serviceInfo }
                 .filter { it.packageName != packageName && it.exported }
                 .associateBy { PanelLayout.appTile(android.content.ComponentName(it.packageName, it.name)) }

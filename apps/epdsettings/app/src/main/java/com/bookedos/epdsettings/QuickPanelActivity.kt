@@ -92,6 +92,7 @@ class QuickPanelActivity : Activity() {
     private var openedOver: String? = null
     /** Holding the E-Ink tile (2026-11-04): the light showing now becomes the app in front's own. */
     private fun holdLight() {
+        if (go103Device) return   // no front light
         val app = front() ?: openedOver ?: run { android.widget.Toast.makeText(applicationContext, "Open an app first", android.widget.Toast.LENGTH_SHORT).show(); return }
         save(config.lightSavedFor(app, lightScope)); lightScope = app
         android.widget.Toast.makeText(applicationContext, "Light saved for ${label(app)}", android.widget.Toast.LENGTH_SHORT).show()

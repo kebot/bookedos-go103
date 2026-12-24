@@ -106,8 +106,8 @@ object Panel {
             })
         }
         val ls = shownLightScope(ctx)
-        slider("Brightness", config.lightOf(ls).first, 32) { save(config.withLight(ls, c = it)) }
-        slider("Warmth", config.lightOf(ls).second, 32) { save(config.withLight(ls, w = it)) }
+        if (!go103Device) slider("Brightness", config.lightOf(ls).first, 32) { save(config.withLight(ls, c = it)) }
+        if (!go103Device) slider("Warmth", config.lightOf(ls).second, 32) { save(config.withLight(ls, w = it)) }
 
         // Actions.
         val actions = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END; setPadding(0, dp(ctx, 12), 0, 0) }

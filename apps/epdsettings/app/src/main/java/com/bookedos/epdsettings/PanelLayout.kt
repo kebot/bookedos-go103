@@ -77,10 +77,14 @@ object PanelLayout {
         return s.split(',').map { it.trim() }.filter { it.isNotEmpty() && known(it) }.distinct()
     }
 
+    /** Without what the device lacks. The Go 10.3 always has Alerts: its status bar opens this panel only (stripSwipe), so it is the way to the notifications. */
+    fun forDevice(keys: List<String>, go103: Boolean): List<String> =
+        keys.filter { it !in absentPanelItems(go103) }.let { if (go103 && PanelItem.ALERTS.key !in it) it + PanelItem.ALERTS.key else it }
+
     fun serialize(keys: List<String>): String = if (keys.isEmpty()) "," else keys.joinToString(",")
 
     /** The built-ins that can be added: every one not shown, in the order the enum lists them. */
-    fun hidden(shown: List<String>): List<PanelItem> = PanelItem.values().filter { it.key !in shown }
+    fun hidden(shown: List<String>, absent: Set<String> = absentPanelItems(go103Device)): List<PanelItem> = PanelItem.values().filter { it.key !in shown && it.key !in absent }
 
     /** [key] taken out and put back at [index] of the list without it (clamped to its ends). */
     fun moveTo(keys: List<String>, key: String, index: Int): List<String> {
@@ -133,7 +137,7 @@ object PanelLayout {
     private const val KEY = "items"
     /** Device-protected, as the app's other files: the panel opens before the first unlock too. */
     private fun prefs(ctx: Context) = ctx.createDeviceProtectedStorageContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    fun load(ctx: Context): List<String> = parse(prefs(ctx).getString(KEY, null))
+    fun load(ctx: Context): List<String> = forDevice(parse(prefs(ctx).getString(KEY, null)), go103Device)
     fun save(ctx: Context, keys: List<String>) { prefs(ctx).edit().putString(KEY, serialize(keys)).apply() }
     fun reset(ctx: Context) { prefs(ctx).edit().remove(KEY).apply() }
 }

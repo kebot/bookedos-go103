@@ -74,7 +74,7 @@ object Eink {
     }
 
     /**
-     * Keep content out from under the status bar.
+     * Keep content out from under the status bar and the button bar.
      *
      * Without this the first toolbar row sits beneath the clock and the battery icon, and worse,
      * the status bar swallows every tap that lands in that strip, so the top row of buttons looks
@@ -83,7 +83,10 @@ object Eink {
     fun insetForStatusBar(root: View) {
         root.setOnApplyWindowInsetsListener { v, insets ->
             val top = insets.getInsets(android.view.WindowInsets.Type.statusBars()).top
-            v.setPadding(v.paddingLeft, top, v.paddingRight, v.paddingBottom)
+            // The button bar (Back, Home, Recents, or a tablet's taskbar) lies over the foot of the window; with gestures
+            // this inset is 0 and nothing moves. Without it "New note" sat under the bar and could not be tapped.
+            val bottom = insets.getInsets(android.view.WindowInsets.Type.tappableElement()).bottom
+            v.setPadding(v.paddingLeft, top, v.paddingRight, bottom)
             insets
         }
         root.requestApplyInsets()

@@ -60,8 +60,11 @@ class EinkEventService : AccessibilityService() {
         private const val SUW = "org.lineageos.setupwizard"
         /** The Palma's vendor build.prop sets persist.sys.timezone=Asia/Shanghai: a fresh setup starts there. */
         private const val VENDOR_TZ = "Asia/Shanghai"
+        /** When the notifications were last asked for (the panel's Alerts): only then they stay on the Go 10.3 ([homeShade]). */
+        @Volatile private var alertsAt = -10_000L
         fun emit(ctx: Context, line: String) {
             lastEmitAt = android.os.SystemClock.uptimeMillis()
+            if (line == "OPEN_SHADE") alertsAt = lastEmitAt
             try { val f = eventsFile(ctx); f.parentFile?.mkdirs(); f.appendText("${System.currentTimeMillis()} $line\n") }
             catch (e: Exception) { Log.w("EinkEvents", "emit failed: $line", e) }
         }
@@ -80,9 +83,9 @@ class EinkEventService : AccessibilityService() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_SCREEN_OFF -> { hideCloseAll(); emit(ctx, "SCREEN_OFF") }   /* before the sleep picture: never in it */
-                Intent.ACTION_SCREEN_ON -> { emit(ctx, "SCREEN_ON keyguard=${keyguardUp()}"); coverStop(); coverStart() }
-                Intent.ACTION_USER_PRESENT -> emit(ctx, "UNLOCKED")
+                Intent.ACTION_SCREEN_OFF -> { screenAt = android.os.SystemClock.uptimeMillis(); hideCloseAll(); emit(ctx, "SCREEN_OFF") }   /* before the sleep picture: never in it */
+                Intent.ACTION_SCREEN_ON -> { screenAt = android.os.SystemClock.uptimeMillis(); emit(ctx, "SCREEN_ON keyguard=${keyguardUp()}"); coverStop(); coverStart() }
+                Intent.ACTION_USER_PRESENT -> { screenAt = android.os.SystemClock.uptimeMillis(); emit(ctx, "UNLOCKED") }
                 Intent.ACTION_POWER_CONNECTED -> emit(ctx, "POWER plugged=1")   /* the bridge's charger deadlines (speed and battery step 6) */
                 Intent.ACTION_POWER_DISCONNECTED -> emit(ctx, "POWER plugged=0")
                 Intent.ACTION_SHUTDOWN, Intent.ACTION_REBOOT -> { hideCloseAll(); emit(ctx, "SHUTDOWN") }   // started outside our power menu: freeze on the sleep screen
@@ -133,7 +136,7 @@ class EinkEventService : AccessibilityService() {
         val n = if ((c.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES) 1 else 0
         if (n != nightTold) {
             nightTold = n; emit(this, "NIGHT $n")
-            val app = applicationContext; Thread { WallpaperReceiver.setLock(app, n == 1) }.start()   /* the lock wallpaper in the theme's paper */
+            val app = applicationContext; if (!go103Device) Thread { WallpaperReceiver.setLock(app, n == 1) }.start()   /* the lock wallpaper in the theme's paper */
         }
     }
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
@@ -183,6 +186,7 @@ class EinkEventService : AccessibilityService() {
         v.postDelayed({ attempt(5) }, 60)
         v.postDelayed({ done() }, 1500)   /* never left open if no answer comes */
     }
+    private var panelAskedAt = -10_000L
     private fun addEdgeStrip() {
         /* An invisible strip over the right half of the status bar. A swipe down on it opens the
            Quick Panel; the left half stays Android's pull-down (notifications). Accessibility
@@ -205,10 +209,13 @@ class EinkEventService : AccessibilityService() {
                 // SystemUI's shade gesture pilfers the pointer ~50 px in (we get ACTION_CANCEL), so
                 // decide early: a short downward move, or a cancel after any downward move, opens
                 val open = {
-                    if (!opened) {
+                    if (!opened && !(go103Device && (keyguardUp() == 1 || !(getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isInteractive))) {
                         opened = true
                         val right = e.rawX > screenWidth() / 2   /* the width now: after a rotation dm still held the old one */
-                        emit(this, if (right) "OPEN_PANEL" else "OPEN_SHADE"); Log.i("EinkEvents", "edge strip swipe -> ${if (right) "quick panel" else "notifications"}")
+                        val t = android.os.SystemClock.uptimeMillis()
+                        val what = stripSwipe(go103Device, right, t - panelAskedAt)
+                        if (what == "OPEN_PANEL") { panelAskedAt = t; openPanel() } else if (what != null) emit(this, what)
+                        Log.i("EinkEvents", "edge strip swipe -> ${what ?: "again, dropped"}")
                     }
                 }
                 when (e.actionMasked) {
@@ -217,7 +224,7 @@ class EinkEventService : AccessibilityService() {
                         if (kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) moved = true
                         if (downY >= 0 && e.rawY - downY > 12 * dm.density) open()
                     }
-                    android.view.MotionEvent.ACTION_CANCEL -> { if (downY >= 0 && e.rawY - downY > 6 * dm.density) open(); downY = -1f }
+                    android.view.MotionEvent.ACTION_CANCEL -> { Log.i("EinkEvents", "edge strip: taken away ${(e.rawY - downY).toInt()} px down, ${(e.rawX - downX).toInt()} px across, ${e.eventTime - e.downTime} ms, opened $opened"); if (downY >= 0 && takenSwipe(go103Device, e.rawY - downY, dm.density, e.rawX - downX, e.eventTime - e.downTime, e.getToolType(0) == android.view.MotionEvent.TOOL_TYPE_FINGER)) open(); downY = -1f }
                     android.view.MotionEvent.ACTION_UP -> {
                         if (downY >= 0 && !opened && !moved) tapThrough(downX, downY, e.eventTime - e.downTime)
                         downY = -1f
@@ -517,9 +524,19 @@ class EinkEventService : AccessibilityService() {
     private fun overviewAnchor(): android.graphics.Rect? = try {
         val root = rootInActiveWindow
         if (root == null || root.packageName?.toString() != homePkg) null
+        else if (go103Device) wideSwitcherAnchor(root)
         else root.findAccessibilityNodeInfosByViewId("$homePkg:id/action_screenshot")
             .firstOrNull { it.isVisibleToUser }?.let { n -> android.graphics.Rect().also { n.getBoundsInScreen(it) } }?.takeIf { !it.isEmpty }
     } catch (_: Exception) { null }
+
+    /** The Go 10.3's wide switcher has no Screenshot button: the pill stands in the blank band under the cards, centred. */
+    private fun wideSwitcherAnchor(root: android.view.accessibility.AccessibilityNodeInfo): android.graphics.Rect? {
+        val screen = (getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).maximumWindowMetrics.bounds
+        val cards = listOf("task_view_single", "task_view_grouped", "task_view_desktop").flatMap { root.findAccessibilityNodeInfosByViewId("$homePkg:id/$it") }
+            .filter { it.isVisibleToUser }.map { n -> android.graphics.Rect().also { n.getBoundsInScreen(it) } }.filter { !it.isEmpty }
+        return closeAllUnder(cards.maxOfOrNull { it.bottom } ?: return null, screen.width(), screen.height(), resources.displayMetrics.density)
+            .let { android.graphics.Rect(it[0], it[1], it[2], it[3]) }
+    }
 
     /** Looks left before the pill is shown: the switcher's actions row can take a moment to be laid out. */
     private var overviewTries = 0
@@ -601,8 +618,38 @@ class EinkEventService : AccessibilityService() {
      */
     private var shadeUp = false
     private var appWindow: Pair<String, String>? = null
+        set(v) { field = v; if (v != null && !imeWindow(v.first, v.second)) frontApp = v.first }
+    /** The app in front, keyboards left out: whose settings the Quick Panel shows. */
+    private var frontApp: String? = null
+    /** The Go 10.3: started from here, a shell and `am` less than through the display service, which is only told. Elsewhere it opens the panel. */
+    private fun openPanel() {
+        if (!go103Device) { emit(this, "OPEN_PANEL"); return }
+        emit(this, "OPEN_PANEL started")   // first: the display service holds the frames of the way there
+        val i = Intent(this, QuickPanelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        frontApp?.let { i.putExtra("pkg", it) }
+        performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)   // the status bar has taken the same touch
+        try { startActivity(i) } catch (e: Exception) { Log.w("EinkEvents", "panel", e); emit(this, "OPEN_PANEL") }
+    }
+    private var screenAt = -10_000L
+    /**
+     * The Go 10.3's home screen pulls Android's notifications down with a swipe anywhere on it, and has no switch for that
+     * (2026-12-24, the owner: "why I still see the android native dropdown"): closed again, and the Quick Panel opened as the
+     * status bar does. Not what Alerts asked for, not the power menu (its window has a title), not the first moments after a
+     * wake, and only over the home screen.
+     */
+    private fun homeShade(again: Boolean = false) {
+        val t = android.os.SystemClock.uptimeMillis()
+        // the finger that asked for the panel is still pulling Android's list down, over an app too
+        if (t - panelAskedAt < 1500 && t - alertsAt > 3000) { performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE); return }
+        val list = try { windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && it.isFocused && it.title.isNullOrEmpty() } } catch (_: Exception) { false }
+        if (!list && !again) { main.postDelayed({ if (shadeUp) homeShade(true) }, 120); return }   // its focus can come a moment later
+        if (!list || !replaceShade(frontApp == homePkg, t - alertsAt, t - screenAt)) return
+        performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        if (stripSwipe(true, false, t - panelAskedAt) != null) { panelAskedAt = t; openPanel() }
+    }
     private fun shadeCheck() {
-        val up = keyguardUp() == 0 && try {
+        val kg = keyguardUp(); if (kg == 1) screenAt = android.os.SystemClock.uptimeMillis()   // an unlock counts like a wake, however long the PIN took
+        val up = kg == 0 && try {
             val h = try { (getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).currentWindowMetrics.bounds.height() } catch (_: Exception) { resources.displayMetrics.heightPixels }
             val r = android.graphics.Rect()
             windows.any { w -> w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && run { w.getBoundsInScreen(r); r.height() * 2 >= h } &&
@@ -610,6 +657,7 @@ class EinkEventService : AccessibilityService() {
         } catch (_: Exception) { shadeUp }
         if (up == shadeUp) return
         shadeUp = up
+        if (up && go103Device) homeShade()
         if (up) {
             val key = "com.android.systemui/NotificationShade"
             if (lastWindow.startsWith("com.android.systemui/")) return
@@ -807,6 +855,7 @@ class EinkEventService : AccessibilityService() {
            one such as android.view.View. So report ourselves only when it is genuinely a screen
            of this app. */
         if (pkg == packageName && !cls.startsWith(packageName)) return
+        if (launcherBar(go103Device, pkg == homePkg, cls)) return
         val key = "$pkg/$cls"
         if (pkg != "com.android.systemui" && !(pkg == packageName && !cls.startsWith(packageName))) appWindow = pkg to cls   /* the app the shade covers */
         if (key == lastWindow) return

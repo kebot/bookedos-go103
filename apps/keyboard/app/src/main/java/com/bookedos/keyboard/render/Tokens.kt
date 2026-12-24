@@ -23,6 +23,10 @@ object Tokens {
     const val BOTTOM_PAD = 16f         // under the last row, above the navigation bar: its hide arrow and keyboard switcher sit clear of ?123 and Enter (2026-11-13: "too close" at 5)
     const val CORNER = 6f              // restrained rounding
 
+    // ---- a wide panel: the Go 10.3 is 1860 px upright, the Go 7 1680 at most, on its side. In pixels: the display size setting changes the dp
+    const val WIDE_FROM_PX = 1700
+    const val WIDE_BOARD = 693f        // 1300 px there: keys of 11 mm, not 15.7, in the middle
+
     // ---- borders (dp)
     const val OUTLINE_LIGHT = 1f
     const val OUTLINE_DARK = 1f
