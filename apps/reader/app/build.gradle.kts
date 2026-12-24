@@ -14,7 +14,7 @@ android {
         applicationId = "com.bookedos.reader"
         minSdk = 30
         targetSdk = 36
-        versionCode = 5
+        versionCode = 6
         versionName = "0.1.4"
         // one device, one ABI: nothing native ships today, and a library that brings native code will not add the other three
         ndk { abiFilters += "arm64-v8a" }

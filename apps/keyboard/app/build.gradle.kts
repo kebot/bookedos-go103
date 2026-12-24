@@ -15,7 +15,7 @@ android {
         // Built for one device, the Go 7 on the Android 17 image (SDK 37). Nothing older ever runs it.
         minSdk = 34
         targetSdk = 36
-        versionCode = 5
+        versionCode = 6
         versionName = "0.1.3"
     }
 
