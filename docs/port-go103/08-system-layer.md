@@ -103,3 +103,6 @@ before the strip had seen it move 6 dp; now a touch it takes counts as a swipe d
 (the strip logs each one: `edge strip: taken away`). And a real finger's panel came 0.4 s later than `input swipe`'s: a screencap for a finger lifted on our own page, here lifted before the page
 was there; skipped. Through the touch sensor's node: 18 of 18 opened, first drawing 0.31 to 0.57 s after the engine heard of the swipe (was 0.71 to 1.02 s by the owner's hand) [M]. Sleep and wake 16 of 16. epdsettings 30; the build
 221421 lacks this and is not to be installed.
+
+Build **go103-install-20261224-222926** (both Quick Panel fixes, epdsettings 30 from the image, step 3) is installed: every range verified, start confirmed at 85 s [M].
+The owner on the panel: "much better"; their two logged swipes were both taken at 0 px and opened it, which confirms the cause of the lost ones.
