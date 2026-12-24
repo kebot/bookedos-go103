@@ -182,8 +182,11 @@ and the kernel died 0.4 s later. The engine repeats its call only every 60 s. In
 In the running trial 2 the app is disabled (kept over restarts); then 4 sleep and wake rounds, app switching, scrolling, shade and
 Recents gave no driver error.
 
-**Fourth build, `go103-trial-20261224-190112`** (`trial-v3.img`, not installed): as trial 2, without that app;
+**Fourth build, `go103-trial-20261224-190112`** (`trial-v3.img`, started 2026-12-24): as trial 2, without that app;
 `go103-onepicture.sh` sets `1008 1` each time SurfaceFlinger starts; the engine with the sleep picture and the fast screen
 signal (plan 03); a white default wallpaper; Android's black and white colour style; E-Ink Settings with the pages that work here
 (Clean screen, Appearance, Refresh, Pen);
 the black and white look (`go103-look.sh`, plan 05).
+Its first start took about 100 s and set up engine, look, bottom row and wallpaper by itself. All apps, sleep picture, pen and
+scrolling checked, no driver error. Open: `go103-onepicture.sh` works by hand, but its line from the start was not found
+(the kernel log had wrapped); the app that caused the crash is gone and the engine makes the same call.

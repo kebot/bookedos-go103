@@ -39,4 +39,4 @@ Reviewed 2026-12-24; what the review changed is in [07](07-review-log.md).
 - Icons: the launcher's own settings (`content://com.android.launcher3.grid_control`: `shape`, `icon_themed`) and
   `pref_allapps_themed_icons` in its preferences.
 - `overlays/booxos-launcher-go103` (shapes of the Go 7 overlay, a six-app bottom row for the 6x5 grid) is in the image but not
-  static; the script enables it after the start. Not tried yet: an overlay installed later needs the base's own signature.
+  static; the script enables it after the start. Seen working in trial 3. (An overlay installed later needs the base's own signature.)
