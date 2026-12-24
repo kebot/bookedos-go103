@@ -76,11 +76,11 @@ step is a held command, and `WINDOW ... keyguard=1` sets `sleeping`, which freez
 | Y0 to Y4, Y6 to Y8 | On the tablet. Power off in our menu not pressed yet; Restart works |
 | Y3 "Close all" | Done: this wide switcher has no Screenshot button, so the pill stands under the cards (`closeAllUnder`); 17 recent apps to 2 [M] |
 | Y5 | Done: − and + on each row; Cancel gives back the same `epd.conf`, byte for byte [M] |
-| Y9 | Colours done and live (white shade, black status icons, black dark theme) as fabricated overlays. The Settings icons need `BooxOsSettingsOverlay.apk`: in the next build, off, switched on by step 2; **not seen on the tablet yet**. `systemui`'s drawables and scrim value left out: they crash LineageOS's KeyguardService (`tools/a17-overlay-build.sh`). `rotation` not needed: all apps turn |
+| Y9 | Colours done and live (white shade, black status icons, black dark theme) as fabricated overlays. The Settings icons need `BooxOsSettingsOverlay.apk`: in the next build, off, switched on by step 2; seen on the tablet, black on white [M]. `systemui`'s drawables and scrim value left out: they crash LineageOS's KeyguardService (`tools/a17-overlay-build.sh`). `rotation` not needed: all apps turn |
 | Y10 | Blocker is on the tablet; Android's VPN question is the owner's to answer, so blocking is **not tested**. App Setup left out: no stores asked for |
 | Y11 | Sleep picture page done: on or off, own picture through the photo picker, turned as the panel is [M]; needs the next build's engine. Battery (W6) and the deep sleep pieces (W10) wait for measured nights |
 | Y12 | Keyboard: 693 dp board in the middle, 11 mm keys [M]. Reader: 5 covers to a row, 6 on its side (tests only: no books on the tablet). Dark theme black [M]. Updater left out: one private tablet, updated over USB |
 
-Build **go103-install-20261224-214102** holds all of this. 19 simulator checks, with 200620 and back. Not on the tablet: it needs the owner's yes (R4).
-The apps of this batch run from `/data` until then; after the update: `pm uninstall-system-updates` for epdsettings, keyboard, reader, and check `pm path`; Blocker's copy
-from `/data` likewise (its VPN permission stays).
+Build **go103-install-20261224-214102** holds all of this and **is on the tablet since 2026-12-24** (second `update`, owner's yes): start confirmed at 85 s, 37 note files identical,
+sleep picture of the owner's and the built-in one drawn by the image's own engine, apps run from `/system/product`.
+Open: Blocker's blocking (after the owner's VPN permission), Power off in our menu, measured nights (`scripts/go103/battery.sh`), then W10.
