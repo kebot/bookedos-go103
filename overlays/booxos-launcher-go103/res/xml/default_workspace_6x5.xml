@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Go 10.3's first home screen: six apps in the bottom row, an empty page. 6x5 is the grid the launcher picks there. -->
+<favorites xmlns:launcher="http://schemas.android.com/apk/res-auto/com.android.launcher3">
+    <favorite launcher:container="-101" launcher:screen="0" launcher:x="0" launcher:y="0"
+        launcher:packageName="com.bookedos.reader" launcher:className="com.bookedos.reader.ui.LibraryActivity" />
+    <favorite launcher:container="-101" launcher:screen="1" launcher:x="1" launcher:y="0"
+        launcher:packageName="com.bookedos.inknotes" launcher:className="com.bookedos.inknotes.ui.LibraryActivity" />
+    <favorite launcher:container="-101" launcher:screen="2" launcher:x="2" launcher:y="0"
+        launcher:packageName="com.bookedos.files" launcher:className="com.bookedos.files.ui.FilesActivity" />
+    <favorite launcher:container="-101" launcher:screen="3" launcher:x="3" launcher:y="0"
+        launcher:packageName="com.bookedos.feeds" launcher:className="com.bookedos.feeds.MainActivity" />
+    <favorite launcher:container="-101" launcher:screen="4" launcher:x="4" launcher:y="0"
+        launcher:packageName="org.lineageos.jelly" launcher:className="org.lineageos.jelly.MainActivity" />
+    <favorite launcher:container="-101" launcher:screen="5" launcher:x="5" launcher:y="0"
+        launcher:packageName="com.bookedos.epdsettings" launcher:className="com.bookedos.epdsettings.MainActivity" />
+</favorites>

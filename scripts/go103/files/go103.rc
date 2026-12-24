@@ -50,3 +50,11 @@ service go103-epd /system/bin/epdbridge --device go103 --panel-only
 
 on property:sys.boot_completed=1
     start go103-epd
+
+# the black and white look, once at the first start (phh-on-boot.sh starts it)
+service go103-look /system/bin/sh /system/bin/go103-look.sh first
+    user root
+    group root
+    seclabel u:r:su:s0
+    disabled
+    oneshot

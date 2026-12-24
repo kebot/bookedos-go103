@@ -29,6 +29,7 @@ if [ ! -f /data/adbroot/enabled ]; then
     cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton   # Back, Home, Recents: the swipe is unreliable here
     K=com.bookedos.keyboard/.ime.KeyboardService
     ime enable $K && ime set $K
+    setprop ctl.start go103-look
     echo 1 > /data/adbroot/enabled
     setprop ctl.restart adb_root
 fi

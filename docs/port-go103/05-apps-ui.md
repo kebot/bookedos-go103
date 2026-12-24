@@ -28,3 +28,15 @@ Reviewed 2026-12-24; what the review changed is in [07](07-review-log.md).
 | U14 | Two-page landscape, large PDF pages, margins | reader | Mock approved first |
 | U15 | Cosmetic: cover thumbnail size, Feeds image width 1200 → panel width, toast band above a taskbar | `Importer.kt:219`, `Sanitize.kt:514`, `PanelClean.kt:70` | Looks right |
 | U16 | Google sign-in and store, only if D4 = yes | image | Works; memory use recorded on 4 GB |
+
+### The look (2026-12-24, on trial 2)
+
+`scripts/go103/files/go103-look.sh` sets it at the first start; `go103-look.sh off` takes the colours and the launcher overlay away again.
+
+- Colours: 15 fabricated overlays (`com.android.shell:bk_*`), white backgrounds for Settings, app list, shade and Recents, menu
+  buttons #e6e6e6, app symbols black on white. They live on /data and can be switched off while Android runs. No framework
+  overlay is in the image (U4). The app list's grey was `system_accent2_200`, the shade's `shade_panel_fallback`.
+- Icons: the launcher's own settings (`content://com.android.launcher3.grid_control`: `shape`, `icon_themed`) and
+  `pref_allapps_themed_icons` in its preferences.
+- `overlays/booxos-launcher-go103` (shapes of the Go 7 overlay, a six-app bottom row for the 6x5 grid) is in the image but not
+  static; the script enables it after the start. Not tried yet: an overlay installed later needs the base's own signature.

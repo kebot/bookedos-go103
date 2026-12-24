@@ -147,6 +147,7 @@ def main():
         for src, path, mode, lab in (
                 ("rw-system.sh", "/system/bin/rw-system.sh", "0755", "phhsu_exec"), ("phh-on-boot.sh", "/system/bin/phh-on-boot.sh", "0755", "phhsu_exec"),
                 ("go103-onepicture.sh", "/system/bin/go103-onepicture.sh", "0755", "system_file"),
+                ("go103-look.sh", "/system/bin/go103-look.sh", "0755", "system_file"),
                 ("vndk.rc", f"{INIT}/vndk.rc", "0644", "system_file"), ("go103.rc", f"{INIT}/go103.rc", "0644", "system_file")):
             put[path] = ((HERE / "files" / src).read_bytes(), mode, lab)
         put["/system/bin/go103-trialguard"] = (a.guard.read_bytes(), "0755", "system_file")
@@ -157,6 +158,7 @@ def main():
                                "-extent", "1860x2480", "-rotate", "270", "-depth", "8", "gray:-"], check=True, capture_output=True).stdout
         if len(gray) != 2480 * 1860:
             raise SystemExit("sleep picture: wrong size")
+        put["/system/product/overlay/BooxOsLauncherOverlay.apk"] = ((HERE.parent.parent / "overlays/booxos-launcher-go103/build/BooxOsLauncherOverlay.apk").read_bytes(), "0644", "system_file")   # tools/a17-overlay-build.sh booxos-launcher-go103
         put["/system/etc/go103-sleep.gray"] = (gray, "0644", "system_file")   # turned as the panel is; the engine draws it at screen off
         white = subprocess.run(["magick", "-size", "2480x2480", "xc:white", "png:-"], check=True, capture_output=True).stdout
         put["/system/etc/go103-wallpaper.png"] = (white, "0644", "system_file")   # ro.config.wallpaper
