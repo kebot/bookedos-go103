@@ -164,5 +164,10 @@ Needed changes for the next build:
 
 The DRM mode is the packed link mode (360x1965@85), so identify the panel by the composed buffer (2480x1860, stride 2496), never by the mode.
 
-**Second build, `go103-trial-20261224-161838`** (`trial-v1.img`, not installed yet): items 1 (sent by the engine), 3, 4, 5 and 6 done (`go103.rc` had the stage
+**Second build, `go103-trial-20261224-161838`** (`trial-v1.img`, ran from 2026-12-24): items 1 (sent by the engine), 3, 4, 5 and 6 done (`go103.rc` had the stage
 name on the wrong line). Adds `/system/bin/epdbridge` as service `go103-epd`, started by hand with `trial.sh engine start`.
+
+**Third build, `go103-trial-20261224-174412`** (`trial-v2.img`, not installed yet): the engine of 2026-12-24 starts with Android and
+again if it dies (asked of the running policy: init may enter `u:r:su:s0`); Reader, Notes, Keyboard, Files, Calculator, Clock,
+Weather and Feeds in `/system/product/app`; BookedKeyboard, three-button navigation, no animations and no blinking cursor set at
+the first start. Left out: overlays (U4: a wrong one stops zygote) and E-Ink Settings (U6: it shows a front light this tablet lacks).

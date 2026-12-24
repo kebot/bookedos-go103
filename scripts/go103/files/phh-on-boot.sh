@@ -19,9 +19,14 @@ if [ ! -f /data/adbroot/enabled ]; then
     settings put global device_provisioned 1
     pm disable-user --user 0 org.lineageos.setupwizard
     am force-stop org.lineageos.setupwizard   # its process keeps Home, Recents and the shade disabled while it lives
+    am force-stop com.android.launcher3   # it read "setup not finished" when it started
     settings put system screen_off_timeout 1800000
     for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k 0; done   # each animation frame costs an e-paper refresh
     cmd uimode night no
+    settings put secure accessibility_text_cursor_blink_interval_ms 2147483647   # a blinking cursor is a refresh every half second
+    cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton   # Back, Home, Recents: the swipe is unreliable here
+    K=com.bookedos.keyboard/.ime.KeyboardService
+    ime enable $K && ime set $K
     echo 1 > /data/adbroot/enabled
     setprop ctl.restart adb_root
 fi

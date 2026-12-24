@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Build the Go 10.3 one-shot trial image: base + safety + adb + logs (docs/port-go103/02, I3-I14a). The display engine is in it, started by hand.
+"""Build the Go 10.3 one-shot trial image: base + safety + adb + logs (docs/port-go103/02, I3-I14a). The display engine starts with Android; --apps adds BookedOS apps.
 
 Every edit is offline, on a copy, and read back. The result ends in a new AVB hashtree footer (I5b).
 """
-import argparse, hashlib, re, shutil, struct, subprocess, tempfile, time
+import argparse, hashlib, re, shutil, struct, subprocess, tempfile, time, zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -108,8 +108,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for n in ("base", "virt-apex", "guard", "engine", "matrix5", "stock-system", "adb-key", "avbtool", "key", "out"):
         p.add_argument("--" + n, type=Path, required=True)
+    p.add_argument("--apps", type=Path, nargs="*", default=[], help="APKs, each into /system/product/app/<file name>")
     a = p.parse_args()
-    for f in (a.base, a.virt_apex, a.guard, a.engine, a.matrix5, a.stock_system, a.adb_key, a.avbtool, a.key):
+    for f in (a.base, a.virt_apex, a.guard, a.engine, a.matrix5, a.stock_system, a.adb_key, a.avbtool, a.key, *a.apps):
         if not f.is_file():
             raise SystemExit(f"missing: {f}")
     if a.base.stat().st_size != BASE_SIZE:
@@ -168,6 +169,14 @@ def main():
             put[f"/system/usr/idc/{f}"] = (cat(a.stock_system, f"/system/usr/idc/{f}"), "0644", "system_file")
         put["/waveform/eink_waveform.wbf"] = (cat(a.stock_system, "/waveform/eink_waveform.wbf"), "0644", "rootfs")
         dirs = {"/waveform": "rootfs", "/system/product/etc/security": "system_file"}
+        for apk in a.apps:
+            d = f"/system/product/app/BookedOS-{apk.stem}"
+            with zipfile.ZipFile(apk) as z:   # an app in the image runs its libraries from inside the APK: they must be stored, not packed
+                bad = [i.filename for i in z.infolist() if i.filename.startswith("lib/") and i.compress_type != zipfile.ZIP_STORED]
+            if bad:
+                raise SystemExit(f"{apk.name}: packed libraries: {bad[:3]}")
+            dirs[d] = "system_file"
+            put[f"{d}/{apk.name}"] = (apk.read_bytes(), "0644", "system_file")
         links = {"/firmware": "/vendor/firmware_mnt", "/dsp": "/vendor/dsp"}
 
         cmds, gone = [], []
