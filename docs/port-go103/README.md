@@ -1,7 +1,7 @@
 # Porting BookedOS to the BOOX Go 10.3 (Gen 1, `Go103`)
 
-Status, 2026-12-24: runs as a one-shot trial beside stock, with display, touch, pen, Wi-Fi and sleep. No partition of the
-stock system has been written. Results are in 01 (trial builds) and 03 (display).
+Status, 2026-12-24: **installed permanently on the owner's tablet**, in place of BOOX, after three one-shot trials. Display, touch, pen, Wi-Fi, sleep and all
+apps work. `boot_a`, `vendor_a` and every calibration partition are still stock. Results are in 01 (builds, install) and 03 (display).
 
 Evidence tags: **[M]** measured on the owner's Go 10.3 · **[I]** measured on a downloaded image · **[R]** this
 repository · **[F]** the Go Color 7 Gen 1 fork's notes (another person's hardware) · **[W]** web · **[?]** inference,

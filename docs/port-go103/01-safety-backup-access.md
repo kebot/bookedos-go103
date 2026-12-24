@@ -209,3 +209,9 @@ scrolling checked, no driver error. Open: `go103-onepicture.sh` works by hand, b
 - **Interrupted install:** `install.py` first puts `boot-fastboot` into `misc` and removes it last, so a start in between should lead to `fastbootd` (`abl_a` checks for
   that word). `test/install_sim.py`: 11 checks on a pretend tablet, torn writes and a wrong tablet included.
 - Left: a start that hangs or crashes in the kernel without restarting into the bootloader. The kernel, drivers and system are those of the trials.
+
+## Installed permanently, 2026-12-24 [M]
+On the owner's explicit yes, over `adb reboot edl` and the normal cable: `install.py install`, build `go103-install-20261224-200620`. Every range written once, read back
+right the first time; partition tables unchanged. First start complete after 84 s, `/data` formatted by itself (51 GB), self-check good at 125 s, all apps open,
+no driver error. BOOX and its data are gone from the tablet; the way back is `install.py restore` or `fastbootd` (neither tried for real).
+Open: G4 (a week of use), battery (plan 04, W6), updates that keep `/data` (N13).
