@@ -101,4 +101,11 @@ class PanelLayoutTest {
         assertEquals("below the last tile, its right half: last", 4, PanelLayout.dropIndex(slots, "bright", 390f, 400f))
         assertEquals("far left of the tiles: before the first of the others (for the row, its own place)", 0, PanelLayout.dropIndex(slots, "bright", -50f, 90f))
     }
+
+    @Test fun theGo103HasNoLightOnThePanel() {
+        assertEquals(setOf("bright", "warm"), absentPanelItems(true))
+        assertTrue(absentPanelItems(false).isEmpty())
+        val offered = PanelLayout.hidden(emptyList(), absentPanelItems(true)).map { it.key }
+        assertTrue("bright" !in offered && "warm" !in offered && "clean" in offered)
+    }
 }

@@ -113,7 +113,7 @@ eight; every 130 ms six; 110 ms or faster only four, with the last one late. So 
 | `go103_poll_ms` | 10 | how often that flag is read |
 | `go103_hold_ms` | 600 | motion must rest this long before the GC16 that sharpens the text |
 | `go103_row_ms` | 250 | a tapped row's highlight waits this long for the page it opens |
-| `go103_page_flash` | 0 | our apps' whole-page cleans go as one GC16 partial; 1 = flash (was two GC16 full, 1.5 s late) |
+| `go103_page_flash` | 0 | our apps' and E-Ink Settings' whole-page cleans go as one GC16 partial; 1 = flash (was two GC16 full, 1.5 s late) |
 | `go103_sleep_pic` | 1 | picture at screen off: `/data/local/onyx/sleep.gray`, else `/system/etc/go103-sleep.gray` (2480x1860 grey bytes, turned as the panel); 0 = the last page stays |
 | `go103_plane` | 1 | no screenshot (380 ms, blocks the loop) within 6 s of a touch; one after that |
 

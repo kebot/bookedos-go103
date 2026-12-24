@@ -8399,10 +8399,12 @@ static int light_sys_send(double t, unsigned w, unsigned h, int picture_in) {
     /* clean_tiers: as much clean as the ghost this change can leave, and no more */
     int tier = 2; unsigned cl = 0, ct = 0, cr = 0, cb = 0;
     lf_l = 0; lf_t = 0; lf_w = SCREEN_W; lf_h = SCREEN_H;
+    if (IS_GO103 && !cfg_go103_page_flash) tier = 0;
     if (glass_ok && light_ref_ok && light_ref && sc_pix && sc_pix_ok && now() - sc_pix_at < 1.0) {
         long d2l = glass_d2l(&cl, &ct, &cr, &cb);
         flash_box_from(cl, ct, cr, cb);   /* box_flash */
         if (cfg_clean_tiers) tier = d2l < cfg_tier_quiet ? 0 : d2l < cfg_tier_one ? 1 : 2;
+        if (IS_GO103 && !cfg_go103_page_flash) tier = 0;   /* as our apps' own page cleans there: no flash on a page change (Clean screen still does one) */
         fprintf(stderr, "epdbridge: clean_tiers: %ld px go dark to light (the old screen had %ld dark), changed %u,%u %ux%u: %s\n", d2l, light_dark_px, cl, ct, cr - cl, cb - ct,
                 !cfg_clean_tiers ? "measured only" : tier == 0 ? "painted in place" : tier == 1 ? (cfg_switch_wave == WAVE_GC16 ? "one GC16 full" : cfg_switch_wave == 5 ? "one Regal full" : "one GLR16NM full") : "the two passes");
     }

@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
     lateinit var importLauncher: androidx.activity.result.ActivityResultLauncher<Array<String>>
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        hideAbsentParts(this)
         // Rebuilt for a new orientation (the only reason this activity is recreated with state): tell
         // the bridge, whose page detector would otherwise see "no change" when turning back to an
         // orientation it had already painted, and leave the glass on the old one.
@@ -413,20 +414,24 @@ private fun HomePage(activity: ComponentActivity, config: Config, scope: String,
     if (state["touch_lock"] == "1") ValueRow("Touch lock", "On")
     // an app's sliders give it a light of its own (2026-11-04: "retain the brightness and warmth by app")
     val light = config.lightOf(scope)
-    LightSlider("Brightness", light.first) { update(config.withLight(scope, c = it)) }
-    LightSlider("Warmth", light.second) { update(config.withLight(scope, w = it)) }
+    if (!go103Device) LightSlider("Brightness", light.first) { update(config.withLight(scope, c = it)) }
+    if (!go103Device) LightSlider("Warmth", light.second) { update(config.withLight(scope, w = it)) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-        if (scope != "*" && config.lightApps.containsKey(scope)) ActionBox("Use device light") { update(config.copy(lightApps = config.lightApps - scope)) }
+        if (!go103Device && scope != "*" && config.lightApps.containsKey(scope)) ActionBox("Use device light") { update(config.copy(lightApps = config.lightApps - scope)) }
         ActionBox("Clean screen") { Store.touchRefresh(activity) }
     }
     if (scope in OWNED_APPS) { Section("Display & controls"); OwnedNotice(); return }
     Section("Display & controls")
     NavRow("Appearance", styleTitle(config.presetOf[scope] ?: "Custom", builtIn = true)) { open("appearance") }
     NavRow("Refresh", if (refreshExperimental(config, state)) RefreshStyle.title(config, scope) else stockTitle(activity, config, scope)) { open("refresh") }
-    NavRow("Buttons", ButtonSets.current(config, scope)?.title ?: "Custom") { open("buttons") }
-    NavRow("Scrolling", "${sc.scrollPct}%") { open("scroll") }
+    if (!go103Device) NavRow("Buttons", ButtonSets.current(config, scope)?.title ?: "Custom") { open("buttons") }
+    if (!go103Device) NavRow("Scrolling", "${sc.scrollPct}%") { open("scroll") }
     if (scope != "*") return
     Section("Device")
+    if (go103Device) {   // Android keeps the rest there (Device.kt)
+        NavRow("Pen", if (config.penFast) "Draw ahead" else "Standard") { open("pen") }
+        Section("About"); About(activity); return
+    }
     val wallpaperSet = remember(config) { UserPictures.wallpaperFile(activity).exists() }
     NavRow("Sleep & wake", if (config.coverClose) "Cover sleeps" else "Cover ignored") { open("sleep") }
     NavRow("Pictures", if (wallpaperSet) "Your picture" else "Default") { open("pictures") }
@@ -471,7 +476,7 @@ private fun AppearancePage(activity: ComponentActivity, config: Config, scope: S
     Spacer(Modifier.height(8.dp))
     SwitchRow(sc.invert, "Dark pages") { update(config.withScopeEnh(scope, invert = it)) }
     NavRow("Find my style", "") { open("calibration") }
-    NavRow("Adjust with side buttons", "") { activity.startActivity(Intent(activity, QuickAdjustActivity::class.java).putExtra("pkg", scope)) }
+    if (!go103Device) NavRow("Adjust with side buttons", "") { activity.startActivity(Intent(activity, QuickAdjustActivity::class.java).putExtra("pkg", scope)) }
 }
 
 @Composable
@@ -838,7 +843,6 @@ private fun DevPage(activity: ComponentActivity, config: Config, scope: String, 
  * illustration, 2026-10-18): body 260 x 283, screen 200 x 267 at (9, 9), buttons 12 x 30 at x 228, y 105 and 141.
  */
 /** the image names its device in /system/etc/epdbridge.device (palma1 on the Palma) */
-private val palmaDevice: Boolean by lazy { try { java.io.File("/system/etc/epdbridge.device").readText().trim() == "palma1" } catch (_: Exception) { false } }
 
 @Composable
 private fun ButtonDiagram() {
