@@ -164,7 +164,8 @@ static int ed_commit_due(const struct editing *e, double t, int kb) { return e->
 /* A caret blink is a thin tall box (w <= 48, h <= 160, h >= 2w) toggling at the same place. Two sightings at the same
    box within 1.5 s make it a blink; size alone never does. */
 struct caret { struct crect last; double at; int reps; };
-static int caret_shape(struct crect r) { int w = r.r - r.l, h = r.b - r.t; return w > 0 && w <= 48 && h <= 160 && h >= 2 * w; }
+static int caret_turned = 0;   /* the user's rows run along the panel's x (Go 10.3): the caret lies on its side */
+static int caret_shape(struct crect r) { int w = r.r - r.l, h = r.b - r.t; if (caret_turned) { int x = w; w = h; h = x; } return w > 0 && w <= 48 && h <= 160 && h >= 2 * w; }
 static int caret_seen(struct caret *c, struct crect r, double t) {
     if (!caret_shape(r)) return 0;
     int same = c->at > 0 && t - c->at < 1.5 && abs(r.l - c->last.l) <= 8 && abs(r.t - c->last.t) <= 8 && abs((r.r - r.l) - (c->last.r - c->last.l)) <= 8 && abs((r.b - r.t) - (c->last.b - c->last.t)) <= 8;
@@ -174,6 +175,7 @@ static int caret_seen(struct caret *c, struct crect r, double t) {
 static struct crect caret_line(const struct caret *c, double t, int W, int H) {
     struct crect z = { 0, 0, 0, 0 };
     if (c->at <= 0 || t - c->at > 10.0) return z;
+    if (caret_turned) { struct crect k = { (c->last.l - 16) & ~7, 0, c->last.r + 16, H }; if (k.l < 0) k.l = 0; if (k.r > W) k.r = W; return k; }
     struct crect b = { 0, c->last.t - 16, W, c->last.b + 16 };
     b.t &= ~7; if (b.t < 0) b.t = 0; if (b.b > H) b.b = H; return b;
 }
