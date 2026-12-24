@@ -45,7 +45,7 @@ class Tablet:
         return OK if cut is None else BAD
 
 
-def go(t, side, update=None):
+def go(t, side, update=None, blind=False):
     I.edl = t
     if t.charged:
         I.CHARGED.write_text("80\n")
@@ -54,7 +54,7 @@ def go(t, side, update=None):
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
-            I.write(side, update)
+            I.write(side, update, blind)
         return "done"
     except SystemExit as e:
         return str(e)
@@ -80,7 +80,19 @@ def main():
         I.LEVEL, I.HALF, I.CHARGED = d / "level", d / "half", d / "charged"   # never the real tablet's notes
         t = Tablet(d); t.charged = False
         ok("battery was not checked" in go(t, "new") and not t.writes and not I.HALF.exists(), "battery not checked: nothing written")
+        ok(go(t, "new", blind=True) == "done" and good(t, "new") and not I.HALF.exists(), "a tablet that does not start: written on --battery-unknown")
+        sysn = next(r for r in m["ranges"] if r["name"] == "system")["sector"]
+        t.poke(0, sysn + 1000, b"\x11" * I.S)   # broken, sent to EDL by its own guard: the update repairs it
+        ok("--battery-unknown" in go(t, "new", IMG) and go(t, "new", IMG, blind=True) == "done", "so is an update, and the refusal says how")
         t.charged = True
+        t.fault = lambda s, k: 0
+        ok("does not read back" in go(t, "old") and not I.HALF.exists(), "nothing reached the tablet: no note of a half written one")
+        t.fault = None
+        ok(go(t, "new", IMG) == "done", "and it can still be updated")
+        t.writes = []; t.fault = lambda s, k: 0 if s == I.MISC and k > 1 else None
+        ok("does not read back" in go(t, "new", IMG) and I.HALF.read_text() == "verified\n", "only the marker is left: noted as verified")
+        t.fault = None; ok(go(t, "new", IMG) == "done" and not I.HALF.exists() and not any(t.at(0, I.MISC, 1)), "an update may finish that")
+        t = Tablet(d)
         ok(go(t, "new") == "done" and t.reset == 1 and good(t, "new"), "install writes every range and restarts once")
         ok(t.writes[0] == I.MISC and t.writes[-1] == I.MISC and not any(t.at(0, I.MISC, 1)), "marker first, taken away last")
         ok(I.LEVEL.read_text().strip() == I.prop(I.OUT / "new/system", "ro.build.version.security_patch") and not I.HALF.exists(), "install notes the patch level")
@@ -96,7 +108,7 @@ def main():
         ok("does not read back" in r and t.reset == 0 and t.at(0, I.MISC, 1) == mark, "two torn writes: stop, no restart, marker stays")
         # the tablet restarted meanwhile: recovery has read the marker and written it back its own way; the battery cannot be read any more
         t.poke(0, I.MISC, b"boot-recovery".ljust(32, b"\0") + b"okay".ljust(32, b"\0")); t.fault, t.charged = None, False
-        ok("did not end" in go(t, "new", IMG) and t.reset == 0, "an update does not finish a torn install")
+        ok("stopped half way" in go(t, "new", IMG) and t.reset == 0, "an update does not finish a torn install")
         ok(go(t, "new") == "done" and good(t, "new") and not any(t.at(0, I.MISC, 1)), "a second run finishes what the first one left")
         t.charged = True
         # an update: a tablet in use, its data and keys changed since the install, the system another build

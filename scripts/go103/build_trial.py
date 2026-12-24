@@ -167,6 +167,8 @@ def main():
             d, m, l = put[f"{INIT}/go103.rc"]
             put[f"{INIT}/go103.rc"] = (d + SELFCHECK, m, l)
             put["/system/bin/go103-selfcheck.sh"] = ((HERE / "files/go103-selfcheck.sh").read_bytes(), "0755", "system_file")
+        if b"sys.boot_from_charger_mode" not in a.guard.read_bytes():
+            sys.exit(f"{a.guard}: an old guard, it takes charging for a failed start: build trialguard.c again")
         put["/system/bin/go103-trialguard"] = (a.guard.read_bytes(), "0755", "system_file")
         put["/system/bin/epdbridge"] = (a.engine.read_bytes(), "0755", "system_file")
         put["/system/etc/epdbridge.device"] = (b"go103\n", "0644", "system_file")
