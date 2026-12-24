@@ -88,3 +88,8 @@ Open: Blocker's blocking (after the owner's VPN permission), Power off in our me
 Found by the owner the same evening: the display went off about 10 s after a wake. Android's face-down detector (`onFlip(): Face down`, accelerometer z = -9.88) did it, not the
 timeout. Off with `device_config put attention_manager_service enable_flip_to_screen_off false`, on the tablet and as step 3 for later images. Whether the tablet lay on its
 screen or this sensor's z is turned round is not known yet.
+
+Same evening, asked by the owner ("why I still see the android native dropdown"): the whole status bar opens the Quick Panel (`stripSwipe`), a second swipe within 1.5 s is dropped,
+Alerts is always in the panel and is the way to Android's notifications. A swipe down on the home screen opened them too and Launcher3 has no switch for it: the helper closes them
+and opens the panel (`homeShade`), not over apps, not after Alerts, not at a wake [M]. epdsettings 28 runs from `/data` until the next image. The owner has allowed installs of
+app and system updates without asking each time.

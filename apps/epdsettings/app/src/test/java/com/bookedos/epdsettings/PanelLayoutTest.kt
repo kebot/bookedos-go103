@@ -125,4 +125,10 @@ class PanelLayoutTest {
         assertEquals("where the owner put it", listOf("alerts", "wifi"), PanelLayout.forDevice(listOf("alerts", "wifi"), true))
         assertEquals(listOf("bright", "wifi"), PanelLayout.forDevice(listOf("bright", "wifi"), false))
     }
+
+    @Test fun onlyAnUnaskedListOverTheHomeScreenGivesWay() {
+        assertEquals(true, replaceShade(true, 60_000, 60_000))
+        assertEquals("Alerts", false, replaceShade(true, 800, 60_000)); assertEquals("a wake", false, replaceShade(true, 60_000, 500))
+        assertEquals("over an app", false, replaceShade(false, 60_000, 60_000))
+    }
 }

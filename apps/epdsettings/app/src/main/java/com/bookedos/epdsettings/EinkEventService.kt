@@ -60,8 +60,11 @@ class EinkEventService : AccessibilityService() {
         private const val SUW = "org.lineageos.setupwizard"
         /** The Palma's vendor build.prop sets persist.sys.timezone=Asia/Shanghai: a fresh setup starts there. */
         private const val VENDOR_TZ = "Asia/Shanghai"
+        /** When the notifications were last asked for (the panel's Alerts): only then they stay on the Go 10.3 ([homeShade]). */
+        @Volatile private var alertsAt = -10_000L
         fun emit(ctx: Context, line: String) {
             lastEmitAt = android.os.SystemClock.uptimeMillis()
+            if (line == "OPEN_SHADE") alertsAt = lastEmitAt
             try { val f = eventsFile(ctx); f.parentFile?.mkdirs(); f.appendText("${System.currentTimeMillis()} $line\n") }
             catch (e: Exception) { Log.w("EinkEvents", "emit failed: $line", e) }
         }
@@ -80,8 +83,8 @@ class EinkEventService : AccessibilityService() {
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context, intent: Intent) {
             when (intent.action) {
-                Intent.ACTION_SCREEN_OFF -> { hideCloseAll(); emit(ctx, "SCREEN_OFF") }   /* before the sleep picture: never in it */
-                Intent.ACTION_SCREEN_ON -> { emit(ctx, "SCREEN_ON keyguard=${keyguardUp()}"); coverStop(); coverStart() }
+                Intent.ACTION_SCREEN_OFF -> { screenAt = android.os.SystemClock.uptimeMillis(); hideCloseAll(); emit(ctx, "SCREEN_OFF") }   /* before the sleep picture: never in it */
+                Intent.ACTION_SCREEN_ON -> { screenAt = android.os.SystemClock.uptimeMillis(); emit(ctx, "SCREEN_ON keyguard=${keyguardUp()}"); coverStop(); coverStart() }
                 Intent.ACTION_USER_PRESENT -> emit(ctx, "UNLOCKED")
                 Intent.ACTION_POWER_CONNECTED -> emit(ctx, "POWER plugged=1")   /* the bridge's charger deadlines (speed and battery step 6) */
                 Intent.ACTION_POWER_DISCONNECTED -> emit(ctx, "POWER plugged=0")
@@ -615,6 +618,20 @@ class EinkEventService : AccessibilityService() {
      */
     private var shadeUp = false
     private var appWindow: Pair<String, String>? = null
+    private var screenAt = -10_000L
+    /**
+     * The Go 10.3's home screen pulls Android's notifications down with a swipe anywhere on it, and has no switch for that
+     * (2026-12-24, the owner: "why I still see the android native dropdown"): closed again, and the Quick Panel opened as the
+     * status bar does. Not what Alerts asked for, not the power menu (its window has a title), not the first moments after a
+     * wake, and only over the home screen.
+     */
+    private fun homeShade() {
+        val t = android.os.SystemClock.uptimeMillis()
+        val list = try { windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && it.isFocused && it.title.isNullOrEmpty() } } catch (_: Exception) { false }
+        if (!list || !replaceShade(appWindow?.first == homePkg, t - alertsAt, t - screenAt)) return
+        performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+        if (stripSwipe(true, false, t - panelAskedAt) != null) { panelAskedAt = t; emit(this, "OPEN_PANEL") }
+    }
     private fun shadeCheck() {
         val up = keyguardUp() == 0 && try {
             val h = try { (getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).currentWindowMetrics.bounds.height() } catch (_: Exception) { resources.displayMetrics.heightPixels }
@@ -624,6 +641,7 @@ class EinkEventService : AccessibilityService() {
         } catch (_: Exception) { shadeUp }
         if (up == shadeUp) return
         shadeUp = up
+        if (up && go103Device) homeShade()
         if (up) {
             val key = "com.android.systemui/NotificationShade"
             if (lastWindow.startsWith("com.android.systemui/")) return

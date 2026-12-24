@@ -31,6 +31,9 @@ fun stripSwipe(go103: Boolean, right: Boolean, sincePanelMs: Long): String? = wh
     else -> "OPEN_SHADE"
 }
 
+/** Android's notifications came up on the Go 10.3: is the Quick Panel to take their place? Over the home screen, not asked for with Alerts, not at a wake. */
+fun replaceShade(overHome: Boolean, sinceAlertsMs: Long, sinceScreenMs: Long): Boolean = overHome && sinceAlertsMs > 3000 && sinceScreenMs > 2000
+
 /** Left, top, right, bottom of the "Close all" pill: 24 dp under the lowest card, centred, never into the 72 dp of the task bar. */
 fun closeAllUnder(cardsBottom: Int, w: Int, h: Int, density: Float): IntArray {
     val pw = (160 * density).toInt(); val ph = (48 * density).toInt()
