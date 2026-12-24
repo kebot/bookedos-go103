@@ -39,6 +39,12 @@ fun takenSwipe(go103: Boolean, down: Float, density: Float, across: Float = 0f, 
     if (!go103) down > 6f * density
     else finger && heldMs < 600 && down > -2f * density && kotlin.math.abs(across) <= maxOf(down, 24f * density)   // not a resting hand, not a swipe to the side
 
+/**
+ * The launcher's task bar, not its home screen: the Go 10.3 has one, it changes over any app when a keyboard comes up, and its
+ * window event made the home screen the app in front for this app and the display service (2026-12-24, found on the tablet).
+ */
+fun launcherBar(go103: Boolean, launcher: Boolean, cls: String): Boolean = go103 && launcher && cls.startsWith("android.")
+
 /** A keyboard's window, by the display service's own rule: it is never the app in front. */
 fun imeWindow(pkg: String, cls: String): Boolean = ("inputmethod" in pkg || ".ime" in pkg || "keyboard" in pkg) && "Activity" !in cls
 

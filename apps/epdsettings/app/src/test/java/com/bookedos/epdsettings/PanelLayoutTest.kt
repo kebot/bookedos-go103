@@ -125,6 +125,11 @@ class PanelLayoutTest {
         assertFalse("its own settings page", imeWindow("com.bookedos.keyboard", "com.bookedos.keyboard.SettingsActivity")); assertFalse(imeWindow("com.bookedos.reader", "x"))
     }
 
+    @Test fun theTaskBarIsNotTheHomeScreen() {
+        assertTrue(launcherBar(true, true, "android.widget.FrameLayout")); assertFalse(launcherBar(true, true, "com.android.launcher3.uioverrides.QuickstepLauncher"))
+        assertFalse(launcherBar(true, false, "android.widget.FrameLayout")); assertFalse("elsewhere as before", launcherBar(false, true, "android.widget.FrameLayout"))
+    }
+
     @Test fun aPanoramaIsReadSmall() {
         assertEquals("a photo as before", 3307 to 2480, UserPictures.coverSize(4000, 3000, 1860, 2480))
         val (w, h) = UserPictures.coverSize(12000, 800, 1860, 2480); assertTrue("$w x $h", w.toLong() * h <= 24_000_000L && h > 1000)

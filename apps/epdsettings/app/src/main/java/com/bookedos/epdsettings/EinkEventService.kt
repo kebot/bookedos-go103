@@ -639,6 +639,8 @@ class EinkEventService : AccessibilityService() {
      */
     private fun homeShade(again: Boolean = false) {
         val t = android.os.SystemClock.uptimeMillis()
+        // the finger that asked for the panel is still pulling Android's list down, over an app too
+        if (t - panelAskedAt < 1500 && t - alertsAt > 3000) { performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE); return }
         val list = try { windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && it.isFocused && it.title.isNullOrEmpty() } } catch (_: Exception) { false }
         if (!list && !again) { main.postDelayed({ if (shadeUp) homeShade(true) }, 120); return }   // its focus can come a moment later
         if (!list || !replaceShade(frontApp == homePkg, t - alertsAt, t - screenAt)) return
@@ -646,7 +648,8 @@ class EinkEventService : AccessibilityService() {
         if (stripSwipe(true, false, t - panelAskedAt) != null) { panelAskedAt = t; openPanel() }
     }
     private fun shadeCheck() {
-        val up = keyguardUp() == 0 && try {
+        val kg = keyguardUp(); if (kg == 1) screenAt = android.os.SystemClock.uptimeMillis()   // an unlock counts like a wake, however long the PIN took
+        val up = kg == 0 && try {
             val h = try { (getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).currentWindowMetrics.bounds.height() } catch (_: Exception) { resources.displayMetrics.heightPixels }
             val r = android.graphics.Rect()
             windows.any { w -> w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_SYSTEM && run { w.getBoundsInScreen(r); r.height() * 2 >= h } &&
@@ -852,6 +855,7 @@ class EinkEventService : AccessibilityService() {
            one such as android.view.View. So report ourselves only when it is genuinely a screen
            of this app. */
         if (pkg == packageName && !cls.startsWith(packageName)) return
+        if (launcherBar(go103Device, pkg == homePkg, cls)) return
         val key = "$pkg/$cls"
         if (pkg != "com.android.systemui" && !(pkg == packageName && !cls.startsWith(packageName))) appWindow = pkg to cls   /* the app the shade covers */
         if (key == lastWindow) return

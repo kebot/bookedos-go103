@@ -16,13 +16,35 @@ Go 10.3 Gen 2 and Lumi are different hardware. The name BookedOS is not free for
 
 On the tablet: build `go103-install-20261224-222926`. Three updates kept all 37 note files; sleep and wake 16 of 16 in the last run; Power off and starting again work.
 
+## Updating over USB
+
+1. `scripts/go103/backup-notes.sh`, and look at what it says was not copied.
+2. `install.py edl`, not `adb reboot edl`: it checks the battery (50 % or more) while Android can still tell, and a write is refused without that check.
+3. `install.py update IMAGE --yes-replace-the-system`; it keeps `/data`. If it is cut short, run it again before anything else.
+   A tablet that no longer starts cannot be asked for its battery: charge it for some hours, then add `--battery-unknown`.
+
+## Review of the port, 2026-12-24
+
+Three reviews (installer and scripts, display engine, apps), each finding checked in the code and fixed, then the fixes reviewed again. The ones that mattered:
+
+- The start guard counted charging while powered off as a start that never confirms itself, and could end in EDL.
+- After a wake the first page could be counted as painted without being sent.
+- The Quick Panel took the keyboard for the app in front after typing.
+- The Quick Panel's fast drawing sent greys through a black and white waveform.
+- An interrupted write could be refused when it had to be finished.
+- Second round: the new battery check would have refused to repair a tablet that no longer starts.
+- Found on the tablet, not by reading: the launcher's task bar, changing when a keyboard comes up, counted as the home screen in front.
+
+Tried on the tablet with the engine loaded by hand: Quick Panel 12 of 12, each with its fast first drawing; sleep and wake 16 of 16; no driver error.
+Not explained: in one run the first five made swipes did nothing; 38 later ones, three exact repeats of that run among them, all opened the panel.
+
 ## Open
 
 | | State |
 |---|---|
 | Battery | Not measured. `scripts/go103/battery.sh start` in the evening, `stop` in the morning |
 | Deep sleep (W10) | Not built; the battery result decides whether it is needed |
-| Quick Panel now and then a little late | Fixed in commit 3148743, passes the engine tests, not yet run on the tablet |
+| Quick Panel now and then a little late | Fixed; 12 of 12 on the tablet |
 | Blocker | Installed; blocking not tested (needs the owner's VPN permission) |
 | Reader covers, 5 to a row | Tested without a tablet only |
 | Start | The screen stays white for part of the start (about 85 s in all); no picture is shown |
