@@ -97,6 +97,9 @@ In `tools/epdbridge/cleanbuild` (`epdbridge.c`, new `panel_geom.h`, `test/panel_
 | Scroll, first send after the finger lands | 180-500 ms | 160-195 ms (6 of 6) |
 | Scroll, updates while dragging | 2.8 a second, uneven | 4.7 a second, one every 160-190 ms |
 | Page change (Settings), last large paint after the tap | 0.9-2.1 s | 0.6-0.9 s |
+| Display on, seen by the engine after the wake key | 0.9-2.0 s (`dumpsys` poll) | 0.07-0.2 s (`debug.tracing.screen_state`) |
+| Asleep, picture sent after the sleep key | none: the last page stayed | 0.3-0.7 s, one GC16 full |
+| Keyboard, first paint / first letter's paint after its tap | | 0.28 s / 0.2-0.3 s, no letter lost |
 
 **Request 1 (DU) is the fast wave here, not 4.** Both drive 13 frames for one box, but a second box sent while the first
 drives finishes after about 250 ms in 1 and 500-600 ms in 4. Eight DU boxes in a row: every 150 ms or slower drew all
@@ -111,7 +114,13 @@ eight; every 130 ms six; 110 ms or faster only four, with the last one late. So 
 | `go103_hold_ms` | 600 | motion must rest this long before the GC16 that sharpens the text |
 | `go103_row_ms` | 250 | a tapped row's highlight waits this long for the page it opens |
 | `go103_page_flash` | 0 | our apps' whole-page cleans go as one GC16 partial; 1 = flash (was two GC16 full, 1.5 s late) |
+| `go103_sleep_pic` | 1 | picture at screen off: `/data/local/onyx/sleep.gray`, else `/system/etc/go103-sleep.gray` (2480x1860 grey bytes, turned as the panel); 0 = the last page stays |
 | `go103_plane` | 1 | no screenshot (380 ms, blocks the loop) within 6 s of a touch; one after that |
+
+The sleep picture is drawn with the display already off: the driver takes the update and drives it (58 frames, no error, 6 of 6),
+because it still reads the last buffer. The buffer gets its own content back right after the request.
+Open: a wake makes 6 to 7 whole-screen paints in 3 s, most of them the swipe lock screen; the lock screen is sometimes painted
+once before the picture.
 
 The GC16 after a scroll drove its 29 frames in 10 of 10. It is a partial: pixels that stay pure black or white are not
 driven again, so ghosting after long scrolling is for the owner's eye to judge.

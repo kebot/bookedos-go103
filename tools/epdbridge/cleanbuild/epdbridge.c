@@ -33,6 +33,9 @@
 #include <time.h>
 #include <stdint.h>
 #include <signal.h>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 #include <pthread.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
@@ -2036,6 +2039,8 @@ static int cfg_go103_row = 250;   /* key go103_row_ms: how long a tapped row's h
 static int cfg_go103_plane = 1;   /* key go103_plane: 0 = a real screenshot at every settle again */
 #define GO103_PLANE_S 6.0
 static int cfg_go103_page_flash = 0;   /* key go103_page_flash: 1 = our apps' page cleans flash again */
+static int cfg_go103_sleep_pic = 1;   /* key go103_sleep_pic: 0 = the last page stays on the panel asleep */
+static int go103_scr_prop = 0;   /* Android's own screen value is readable: no dumpsys poll for the display (go103_screen_tick) */
 static int cfg_go103_du = 1;   /* key go103_du: 0 = live paints in request 4 again */
 static int cfg_go103_free = 1;   /* key go103_free: 1 = live two-tone paints go by the gate alone (epdctask_status stays 11 for 100 ms and more after the last frame) */
 static int cfg_go103_gate = 115, cfg_go103_hold = 600, cfg_go103_gate_q = 0, cfg_go103_poll = 10;   /* Go 10.3 pacing, ms: keys go103_gate_ms (waves 1 and 4), go103_gate_q_ms (GC16), go103_poll_ms (how often a busy driver is asked again); 0 = from the frame table */
@@ -4870,6 +4875,7 @@ static void parse_conf(const char *path) {
         else if (!strcmp(k, "go103_row_ms")) { cfg_go103_row = atoi(v); if (cfg_go103_row < 0 || cfg_go103_row > 1000) cfg_go103_row = 0; }
         else if (!strcmp(k, "go103_plane")) cfg_go103_plane = atoi(v) != 0;
         else if (!strcmp(k, "go103_page_flash")) cfg_go103_page_flash = atoi(v) != 0;
+        else if (!strcmp(k, "go103_sleep_pic")) cfg_go103_sleep_pic = atoi(v) != 0;
         else if (!strcmp(k, "go103_du")) cfg_go103_du = atoi(v) != 0;
         else if (!strcmp(k, "go103_free")) cfg_go103_free = atoi(v) != 0;
         else if (!strcmp(k, "go103_flight_ms")) { cfg_go103_flight = atoi(v); if (cfg_go103_flight < 0) cfg_go103_flight = 0; if (cfg_go103_flight > 400) cfg_go103_flight = 400; }
@@ -6607,7 +6613,7 @@ static void *state_poller(void *a) {
         }
         char c[32] = {0}; double ts0 = now();
         int scr_want = __atomic_exchange_n(&poll_scr_want, 0, __ATOMIC_ACQ_REL);
-        f = shell_ok || scr_want ? popen("/system/bin/timeout 6 /system/bin/dumpsys display 2>/dev/null | /system/bin/grep -c mScreenState=ON", "r") : NULL;
+        f = !__atomic_load_n(&go103_scr_prop, __ATOMIC_ACQUIRE) && (shell_ok || scr_want) ? popen("/system/bin/timeout 6 /system/bin/dumpsys display 2>/dev/null | /system/bin/grep -c mScreenState=ON", "r") : NULL;
         if (f) {
             if (!fgets(c, sizeof c, f)) c[0] = 0;
             pclose(f);
@@ -6669,6 +6675,36 @@ static void *state_poller(void *a) {
     return NULL;
 }
 
+/* Go 10.3: the sleep picture. Android handles the power key there, so it is drawn once the display is off: the driver still
+   reads the last committed buffer, which is the one mapped here, and holds the kernel awake until the frames are out. The
+   buffer gets its own picture back right after the ioctl: SurfaceFlinger may repaint only parts of it at the wake.
+   The files are 2480x1860 grey bytes, turned as the panel is; the owner's own picture comes first. */
+static void status_forget(void); static long go103_sleep_pics = 0;
+static void go103_sleep_picture(void) {
+    if (!IS_GO103 || !cfg_go103_sleep_pic || panel_final) return;
+    static const char *paths[] = { "/data/local/onyx/sleep.gray", "/system/etc/go103-sleep.gray" };
+    size_t n = (size_t)SCREEN_W * SCREEN_H, got = 0; unsigned char *pic = malloc(n), *save = malloc(n * 4);
+    for (int i = 0; pic && save && i < 2 && got != n; i++) {
+        struct stat st; int fd = open(paths[i], O_RDONLY | O_CLOEXEC); if (fd < 0) continue;
+        got = 0; if (!fstat(fd, &st) && (size_t)st.st_size == n) for (ssize_t k; got < n && (k = read(fd, pic + got, n - got)) > 0; got += (size_t)k) {}
+        close(fd);
+    }
+    fb_open();
+    if (got != n || !fb_map || !fb_writable || fb_w < (unsigned)SCREEN_W || fb_h < (unsigned)SCREEN_H) { fprintf(stderr, "epdbridge: sleep picture: %s\n", got != n ? "no file" : "no frame to draw in"); free(pic); free(save); return; }
+    unsigned char *map = fb_map; double t0 = now();
+    fb_sync(1, 1);
+    for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) {
+        unsigned char *row = map + (size_t)y * fb_pitch; const unsigned char *g = pic + (size_t)y * SCREEN_W; memcpy(save + (size_t)y * SCREEN_W * 4, row, (size_t)SCREEN_W * 4);
+        for (unsigned x = 0; x < (unsigned)SCREEN_W; x++, row += 4) { row[0] = row[1] = row[2] = g[x]; row[3] = 255; }
+    }
+    fb_sync(0, 1);
+    struct ebc_update u; memset(&u, 0, sizeof u);
+    u.width = SCREEN_W; u.height = SCREEN_H; u.waveform_mode = WAVE_GC16; u.update_mode = UPD_FULL; u.temp = 0x1000; u.update_marker = ++marker;
+    int r = eng_ioctl_update(&u); status_forget(); busy_until = now() + 0.8;
+    fb_sync(1, 1); for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) memcpy(map + (size_t)y * fb_pitch, save + (size_t)y * SCREEN_W * 4, (size_t)SCREEN_W * 4); fb_sync(0, 1);
+    if (r == 0) { go103_sleep_pics++; sleep_shown = 1; ux0 = -1; gx0 = -1; a2_ghost = 0; }
+    fprintf(stderr, "epdbridge: sleep picture %s (%.0f ms)\n", r == 0 ? "drawn" : strerror(errno), (now() - t0) * 1000); free(pic); free(save);
+}
 static void screen_state_tick(void) { SECT("screen_state_tick");
     /* the DSI dpms node stays "On" on this build even with the display off, so ask Android */
     /* two DSI connectors are listed; the first mScreenState line is not the panel's, so the
@@ -6698,8 +6734,23 @@ static void screen_state_tick(void) { SECT("screen_state_tick");
         /* the sleep timers start and stop here too when the event was missed (every display-on path leaves deep sleep) */
         if (off) { if (deep_off_at <= 0) deep_off_at = sleep_clock(); if (off_since <= 0 && !off_bounce) off_since = sleep_clock(); sleep_alarm_arm(); }
         else if (!off_bounce) { deep_leave("display on (polled)"); if (cfg_wake_clean) late_full_at = 0; }
+        if (off) go103_sleep_picture();
         if (off) { in_keyguard = 1; apply_mode(fg_mode); } else if (wake_at == 0) { if (want_full != 1) want_full = 2; full_wait_since = now(); sleep_shown = 0; sleeping = 0;   /* a whole-screen clean already due (the boot's home screen, wake_clean) stays due */ if (!booted && !boot_lock_started) { boot_lock_started = 1; lock_page_start(); fprintf(stderr, "epdbridge: boot: display on, starting our lock screen early\n"); } }   /* 2: wait for the first frame after wake, then one whole-screen redraw */
     }
+}
+/* Go 10.3 (2026-12-24): Android writes debug.tracing.screen_state (1 off, 2 on, 3 and 4 dozing) 0.1 s after a wake and 0.3 s
+   after the power key; the dumpsys poll said the same 0.9 to 2 s after it, and the lock screen was painted before the sleep
+   picture. A property read is a memory read: every pass of the loop. */
+static void go103_screen_tick(void) {
+    if (!IS_GO103) return;
+    static const prop_info *pi = NULL; static double look_at = 0; double t = now();
+    if (!pi) { if (t < look_at) return; look_at = t + 1.0; pi = __system_property_find("debug.tracing.screen_state"); if (!pi) return; }
+    char v[PROP_VALUE_MAX] = {0}; __system_property_read(pi, NULL, v);
+    if (v[0] < '1' || v[0] > '4') return;
+    __atomic_store_n(&go103_scr_prop, 1, __ATOMIC_RELEASE);
+    if ((v[0] != '2') == screen_off) return;
+    pthread_mutex_lock(&poll_m); snprintf(poll_scr, sizeof poll_scr, "%d", v[0] == '2'); poll_scr_fresh = 1; poll_scr_t0 = t; pthread_mutex_unlock(&poll_m);
+    screen_state_tick();
 }
 static void foreground_tick(void) {
     /* Which app is in front? The window-manager dump is fetched by state_poller off this loop. */
@@ -12762,7 +12813,7 @@ int main(int argc, char **argv) {
                 }
             }
         }
-        events_tick(t); keys_tick(t); buttons_tick(t); cover_tick(t);
+        go103_screen_tick(); events_tick(t); keys_tick(t); buttons_tick(t); cover_tick(t);
         /* enhancement housekeeping: the driver's invert follows the front app; a trial ends after 6 s */
         if (enh_trial_until > 0 && t >= enh_trial_until) { enh_trial_until = 0; enh_resolve(); fprintf(stderr, "epdbridge: enhance trial over\n"); }
         if (IS_GO7 && cur_invert != applied_invert && !sleeping && !screen_off) { applied_invert = cur_invert; int fd = open("/sys/class/sepdc/debug/night_mode", O_WRONLY | O_CLOEXEC); if (fd >= 0) { unsigned char b = (unsigned char)cur_invert; ssize_t wr = write(fd, &b, 1); (void)wr; close(fd); } want_full = 1; flash_owed = 1; fprintf(stderr, "epdbridge: panel invert %d\n", cur_invert); }

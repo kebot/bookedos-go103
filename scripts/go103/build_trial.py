@@ -39,6 +39,7 @@ ro.sf.lcd_density=300
 vendor.display.disable_partial_split=1
 qemu.hw.mainkeys=0
 persist.traced.enable=0
+ro.config.wallpaper=/system/etc/go103-wallpaper.png
 """
 
 
@@ -151,6 +152,14 @@ def main():
         put["/system/bin/go103-trialguard"] = (a.guard.read_bytes(), "0755", "system_file")
         put["/system/bin/epdbridge"] = (a.engine.read_bytes(), "0755", "system_file")
         put["/system/etc/epdbridge.device"] = (b"go103\n", "0644", "system_file")
+        art = HERE.parent.parent / "apps/epdsettings/app/src/main/res/raw/screen_off.png"
+        gray = subprocess.run(["magick", str(art), "-background", "white", "-alpha", "remove", "-colorspace", "Gray", "-resize", "1860x2480^", "-gravity", "center",
+                               "-extent", "1860x2480", "-rotate", "270", "-depth", "8", "gray:-"], check=True, capture_output=True).stdout
+        if len(gray) != 2480 * 1860:
+            raise SystemExit("sleep picture: wrong size")
+        put["/system/etc/go103-sleep.gray"] = (gray, "0644", "system_file")   # turned as the panel is; the engine draws it at screen off
+        white = subprocess.run(["magick", "-size", "2480x2480", "xc:white", "png:-"], check=True, capture_output=True).stdout
+        put["/system/etc/go103-wallpaper.png"] = (white, "0644", "system_file")   # ro.config.wallpaper
         put["/system/etc/go103-build"] = ((build + "\n").encode(), "0644", "system_file")
         put["/system/apex/com.android.virt.apex"] = (a.virt_apex.read_bytes(), "0644", label(img, "/system/apex/com.android.virt.apex"))
 
