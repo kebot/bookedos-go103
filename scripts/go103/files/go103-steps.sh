@@ -18,6 +18,8 @@ step1() {
     return 0
 }
 step2() { sh /system/bin/go103-look.sh colours; }     # status bar, notification cards, Settings: black and white (2026-12-24)
+# lying on its screen, or held over the head in bed, Android took the tablet for put away and switched the display off 7 s later (2026-12-24)
+step3() { device_config put attention_manager_service enable_flip_to_screen_off false; }
 i=$((at + 1))
 while [ "$(type step$i 2>/dev/null | grep -c function)" = 1 ]; do
     step$i || { log -t go103 "step $i failed, again at the next start"; exit 1; }

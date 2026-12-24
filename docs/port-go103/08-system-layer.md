@@ -84,3 +84,7 @@ step is a held command, and `WINDOW ... keyguard=1` sets `sleeping`, which freez
 Build **go103-install-20261224-214102** holds all of this and **is on the tablet since 2026-12-24** (second `update`, owner's yes): start confirmed at 85 s, 37 note files identical,
 sleep picture of the owner's and the built-in one drawn by the image's own engine, apps run from `/system/product`.
 Open: Blocker's blocking (after the owner's VPN permission), Power off in our menu, measured nights (`scripts/go103/battery.sh`), then W10.
+
+Found by the owner the same evening: the display went off about 10 s after a wake. Android's face-down detector (`onFlip(): Face down`, accelerometer z = -9.88) did it, not the
+timeout. Off with `device_config put attention_manager_service enable_flip_to_screen_off false`, on the tablet and as step 3 for later images. Whether the tablet lay on its
+screen or this sensor's z is turned round is not known yet.
