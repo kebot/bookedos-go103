@@ -51,7 +51,7 @@ Two later reviews of the whole set (Fable, then Astra) are applied; the text aft
 
 ```mermaid
 flowchart TD
-  A[P0 Export user files] --> B[P1 DSU check C0, EDL read test, full backup]
+  A[P0 Updates off, firmware and loader checked] --> B[P1 DSU check C0, EDL read test, full backup]
   B --> D[P2 DSU trial beside stock: system and engine]
   D --> E{G2: whole screen, corners, pen correct?}
   E -- yes --> C{G1: way back without Android proven?}
@@ -77,7 +77,7 @@ root adb and logs must work before the first panel test. The special test modes 
 
 ## Decisions only the owner can make
 
-**Decided by the owner, 2026-12-24:** D1: use this tablet (files exported first; each write still needs its own yes). D2: private, just
+**Decided by the owner, 2026-12-24:** D1: use this tablet (no export needed: nothing important on it, notes are PDFs on the owner's NAS; each write still needs its own yes). D2: private, just
 for the owner, for now. D4: no Google services for now. D5 is not needed while private. Open: D3, D6, and whether the case may be opened if
 the EDL cable does not work (S5b). The owner wants to avoid the cable: see "Route without
 an EDL cable" in plan 01.

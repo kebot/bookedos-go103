@@ -65,5 +65,64 @@ screen, one send, then wait. Overlap with stock's own refreshes cannot be fully 
 | E19 | Dark mode, stock-style modes, Regal | Ghosting no worse than stock, side by side |
 | E20 | No front-light writes at all, including key handlers (5597, 5710, 6126, 7885) | None in trace |
 
+## Progress, 2026-12-24
+In `tools/epdbridge/cleanbuild` (`epdbridge.c`, new `panel_geom.h`, `test/panel_geom_test.c`). Builds with the NDK; not run on the tablet yet.
+
+| ID | State |
+|---|---|
+| E1 | Done, changed: the tablet is identified by `/proc/device-tree/model` (`BOOXGo103`), because the DRM mode is the packed link mode (360x1965). Wrong or missing profile: nothing is sent |
+| E2 | Partly: every "Go 7 hardware only" path, night mode, stylus enable, forced density and keyboard scale are off. `write_str` refuses all `/sys` on this device |
+| E4 | Done: pixels are turned before they are grouped into blocks; equal to the old code on Go 7 and Palma sizes |
+| E3 | Done: ring requests, `pad_rect` and app pictures are turned on entry (`natural_to_panel`, `pic_turn`) |
+| E5 | Done: typing caret on its side, launcher top strip. Gesture zones were already turned; sizes stay the Go 7's (340 dpi here 300) |
+| E6 | Done for the first run: frames per wave and temperature, 1/85 s a frame, 0.20 s start, margins. E14 replaces them |
+| E7 | Done from the `.wbf`: 9 modes, 14 temperatures; the 24 C column equals the driver's boot log; the trial's frame counter rose 29 per GC16 |
+| E8 | `--panel-only` done: shell commands pass one gate (`shell_is_query`), no key grab, uinput, theme or `/metadata` write. `--observe` and `--probe-send` are `go103-panel`'s |
+| E9 | Done: waves 1, 2, 4, flags 0, clipping, stop file, one lock shared with `go103-panel`, new marker range |
+| E20 | Done through `write_str` |
+| P1 | Pen found by its reports, `BTN_TOOL_BRUSH` as hover; no recorded replay yet |
+| Open | E10, rest of E2 (named list), P5 (what each side button does), all of stages B and C |
+
+### First run on the glass (2026-12-24, trial v1, battery 23 C)
+
+| What | Before | Now |
+|---|---|---|
+| Label | `phhsu_daemon`: `screencap` hangs, SurfaceFlinger may not call back | `u:r:su:s0`, as on the Go 7 |
+| Pen, last send after pen-up | 300-550 ms (two passes a tile, 151 ms gate) | 20-76 ms (`go103_flight_ms=60`, `go103_passes=1`) |
+| Pen, first send / first panel frame after pen-down | 8-14 ms / 87-99 ms | 7-20 ms / 95-146 ms: the driver's own start, open |
+| Flash after a writing pause | GC16 full | off (`pen_pause_full=0`, also after a config reload since epd-16) |
+| Caret | every blink a GC16, 0.5 s, keys queued behind it | skipped (`caret_like_box` turned) |
+| Keys, tap to send | 300-640 ms, then GC16 | 140-230 ms, DU; needs BookedKeyboard (`files/shown`) |
+| Pen, ink finished on the panel after pen-up | 440-470 ms in request 4 | 290-310 ms in request 1 |
+| Scroll, first send after the finger lands | 180-500 ms | 160-195 ms (6 of 6) |
+| Scroll, updates while dragging | 2.8 a second, uneven | 4.7 a second, one every 160-190 ms |
+| Page change (Settings), last large paint after the tap | 0.9-2.1 s | 0.6-0.9 s |
+
+**Request 1 (DU) is the fast wave here, not 4.** Both drive 13 frames for one box, but a second box sent while the first
+drives finishes after about 250 ms in 1 and 500-600 ms in 4. Eight DU boxes in a row: every 150 ms or slower drew all
+eight; every 130 ms six; 110 ms or faster only four, with the last one late. So the pace is one DU, not faster.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `go103_du` | 1 | live paints in request 1 |
+| `go103_gate_ms` | 115 | wait after a DU, from its send; with the capture about 170 ms between pictures |
+| `go103_free` | 1 | live paints do not wait for the driver's busy flag (stays set 100 ms too long) |
+| `go103_poll_ms` | 10 | how often that flag is read |
+| `go103_hold_ms` | 600 | motion must rest this long before the GC16 that sharpens the text |
+| `go103_row_ms` | 250 | a tapped row's highlight waits this long for the page it opens |
+| `go103_page_flash` | 0 | our apps' whole-page cleans go as one GC16 partial; 1 = flash (was two GC16 full, 1.5 s late) |
+| `go103_plane` | 1 | no screenshot (380 ms, blocks the loop) within 6 s of a touch; one after that |
+
+The GC16 after a scroll drove its 29 frames in 10 of 10. It is a partial: pixels that stay pure black or white are not
+driven again, so ghosting after long scrolling is for the owner's eye to judge.
+Android's three animation scales are 0: each animation frame cost a GC16.
+
+Waveform 255 is still sent as GC16. Waves 1 and 4 outside the pen get a black and white box (`bw_put`), because flags stay 0.
+The driver logs `cant get free waveform buf` 0-3 times a stroke; no missing ink seen. `cut_frame_num` reads 3 and was not written.
+
+At 24 C the panel needs as many frames as the Go 7 (DU 16, GC16 29, A2 8); at 0 C 53, 103 and 28.
+
+The engine already sends `service call SurfaceFlinger 1008 i32 1`, which this panel needs.
+
 ## Hard limits
 Never write `erase`, `force_update_fw`, `reset_test`; never read `panel_init/clean/last`.
