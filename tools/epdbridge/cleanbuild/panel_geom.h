@@ -66,6 +66,22 @@ static int shell_is_query(const char *cmd) {
     if (p && strchr(p + 1, '|')) return 0;
     return !strncmp(cmd, "/system/bin/getprop ", 20) || !strncmp(cmd, "/system/bin/settings get ", 25);
 }
+/* Go 10.3 under --panel-only (docs/port-go103/08): what an E-Ink Settings event may do. Android keeps the power key, the cover,
+   the lock screen, the screen timeout and the charger there, so the Go 7's own sleep, wake and lock paths must never start:
+   their last steps are held commands and the panel would stay frozen. 0 nothing, 1 as elsewhere with commands still held,
+   2 go103_action's, 3 as elsewhere with its commands. A word in no list is 0. */
+static int go103_event_kind(const char *ev) {
+    static const char *const k1[] = { "HEARTBEAT", "SERVICE_UP", "WINDOW", "ROTATION", "ROTATED", "NIGHT", "STOCK_TEMP", "SCROLL_GESTURE", "SCROLL", "DRAG", "STATUS_ICONS" };
+    static const char *const k2[] = { "OPEN_SHADE", "SLEEP_REQUEST", "REBOOT", "POWER_OFF" };
+    static const char *const k3[] = { "OPEN_PANEL", "SET", "LAUNCH", "CLOSE_ALL", "TZ_SET" };
+    size_t n = strcspn(ev, " ");
+#define GO103_IN(l) for (size_t i = 0; i < sizeof l / sizeof *l; i++) if (strlen(l[i]) == n && !strncmp(l[i], ev, n))
+    GO103_IN(k1) return 1;
+    GO103_IN(k2) return 2;
+    GO103_IN(k3) return 3;
+#undef GO103_IN
+    return 0;
+}
 static int pen_caps(int xy, int pressure, int multitouch, int btn_touch, int tool) { return xy && pressure && btn_touch && tool && !multitouch; }
 /* both barrel buttons in one value, so letting one go does not cancel the other */
 static int side_buttons(int cur, int second, int down) { int b = second ? 2 : 1; return down ? cur | b : cur & ~b; }

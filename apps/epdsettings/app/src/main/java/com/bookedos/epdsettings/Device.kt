@@ -11,18 +11,20 @@ private val deviceName: String by lazy { try { java.io.File("/system/etc/epdbrid
 val palmaDevice: Boolean get() = deviceName == "palma1"
 
 /**
- * The Boox Go 10.3 (2026-12-24): no front light, and the bridge drives only the panel there. Android keeps the power key,
- * the cover, the lock screen and the wallpaper, so the pages and tiles for those would change nothing.
+ * The Boox Go 10.3 (2026-12-24): no front light and no side buttons. Android keeps the power key, the cover, the lock screen
+ * and the wallpaper, so the pages for those would change nothing; the bridge does what the Quick Panel and the tiles ask
+ * (go103_event_kind in the daemon).
  */
 val go103Device: Boolean get() = deviceName == "go103"
 
 /** The panel entries this device has no hardware for: never shown, not even from a saved list. */
-fun absentPanelItems(go103: Boolean): Set<String> = if (go103) setOf(PanelItem.BRIGHTNESS.key, PanelItem.WARMTH.key) else emptySet()
+fun absentPanelItems(go103: Boolean): Set<String> = if (go103) setOf(PanelItem.BRIGHTNESS.key, PanelItem.WARMTH.key, PanelItem.ADJUST.key /* made for side buttons */) else emptySet()
 
-/** The Go 10.3: only the Clean screen tile works there. The others are taken out of Android's tile list. */
+/** The Go 10.3: the light tiles and the wallpaper are taken out of Android's lists; the other tiles, off in the first builds, are back. */
 fun hideAbsentParts(ctx: Context) {
     if (!go103Device) return
-    for (c in listOf(ModeTile::class.java, WarmTile::class.java, BrightTile::class.java, SleepTile::class.java, ScreenshotTile::class.java, PowerTile::class.java, BooxWallpaper::class.java)) try {
-        ctx.packageManager.setComponentEnabledSetting(ComponentName(ctx, c), PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+    val off = listOf(WarmTile::class.java, BrightTile::class.java, BooxWallpaper::class.java)
+    for (c in off + listOf(ModeTile::class.java, SleepTile::class.java, ScreenshotTile::class.java, PowerTile::class.java)) try {
+        ctx.packageManager.setComponentEnabledSetting(ComponentName(ctx, c), if (c in off) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, PackageManager.DONT_KILL_APP)
     } catch (_: Exception) {}
 }

@@ -430,6 +430,7 @@ private fun HomePage(activity: ComponentActivity, config: Config, scope: String,
     Section("Device")
     if (go103Device) {   // Android keeps the rest there (Device.kt)
         NavRow("Pen", if (config.penFast) "Draw ahead" else "Standard") { open("pen") }
+        NavRow("Quick Panel", "") { activity.startActivity(Intent(activity, QuickPanelActivity::class.java)) }
         Section("About"); About(activity); return
     }
     val wallpaperSet = remember(config) { UserPictures.wallpaperFile(activity).exists() }

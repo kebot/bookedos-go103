@@ -103,7 +103,7 @@ class PanelLayoutTest {
     }
 
     @Test fun theGo103HasNoLightOnThePanel() {
-        assertEquals(setOf("bright", "warm"), absentPanelItems(true))
+        assertEquals(setOf("bright", "warm", "adjust"), absentPanelItems(true))
         assertTrue(absentPanelItems(false).isEmpty())
         val offered = PanelLayout.hidden(emptyList(), absentPanelItems(true)).map { it.key }
         assertTrue("bright" !in offered && "warm" !in offered && "clean" in offered)

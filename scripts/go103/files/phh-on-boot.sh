@@ -13,14 +13,14 @@ for i in wpa p2p; do
     chmod 0660 $f
     chown wifi:system $f
 done
-# the trial only: no setup pages, awake for 30 minutes (a sleeping e-paper screen looks frozen), `adb root` allowed
+# the first start only: no setup pages, `adb root` allowed (later changes: go103-steps.sh)
 if [ ! -f /data/adbroot/enabled ]; then
     settings put secure user_setup_complete 1
     settings put global device_provisioned 1
     pm disable-user --user 0 org.lineageos.setupwizard
     am force-stop org.lineageos.setupwizard   # its process keeps Home, Recents and the shade disabled while it lives
     am force-stop com.android.launcher3   # it read "setup not finished" when it started
-    settings put system screen_off_timeout 1800000
+    settings put system screen_off_timeout 300000
     for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k 0; done   # each animation frame costs an e-paper refresh
     cmd uimode night no
     locksettings set-disabled true   # Android puts an untouched lock screen back to sleep after 4 to 10 s

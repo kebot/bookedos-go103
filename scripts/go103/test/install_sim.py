@@ -45,12 +45,12 @@ class Tablet:
         return OK if cut is None else BAD
 
 
-def go(t, side):
+def go(t, side, update=None):
     I.edl = t
     out = io.StringIO()
     try:
         with contextlib.redirect_stdout(out):
-            I.write(side)
+            I.write(side, update)
         return "done"
     except SystemExit as e:
         return str(e)
@@ -70,6 +70,7 @@ def main():
 
     def good(t, side):
         return all(I.sha(t.lun[r["lun"]], r["sector"] * I.S, r["sectors"] * I.S) == r[side] for r in m["ranges"])
+    IMG = sorted((I.F / "out/builds").glob("go103-install-*.img"))[0]
     with tempfile.TemporaryDirectory(dir=I.F / "out") as d:
         d = Path(d)
         t = Tablet(d)
@@ -87,6 +88,35 @@ def main():
         ok("does not read back" in r and t.reset == 0 and t.at(0, I.MISC, 1) == mark, "two torn writes: stop, no restart, marker stays")
         t.fault = None
         ok(go(t, "new") == "done" and good(t, "new") and not any(t.at(0, I.MISC, 1)), "a second run finishes what the first one left")
+        # an update: a tablet in use, its data and keys changed since the install, the system another build
+        sysr = next(r for r in m["ranges"] if r["name"] == "system")
+        used = {I.METADATA + 5: b"\x77" * I.S, I.USERDATA + 9: b"\x66" * I.S}
+        for sector, d_ in used.items():
+            t.poke(0, sector, d_)
+        t.poke(0, sysr["sector"] + 1000, b"\x11" * I.S)
+        before = {r["name"]: I.sha(t.lun[r["lun"]], r["sector"] * I.S, r["sectors"] * I.S) for r in m["ranges"]}
+        t.writes, t.reset = [], 0
+        ok(go(t, "new", IMG) == "done" and t.reset == 1, "update runs and restarts")
+        ok(set(t.writes) == {I.MISC, sysr["sector"]} and not any(t.at(0, I.MISC, 1)), "update writes the system and the marker only")
+        ok(all(I.sha(t.lun[r["lun"]], r["sector"] * I.S, r["sectors"] * I.S) == (I.sha(IMG) if r["name"] == "system" else before[r["name"]]) for r in m["ranges"]), "data and keys as they were")
+        # forward to the newest build and back to the first: the way back after a bad update
+        newest = sorted((I.F / "out/builds").glob("go103-install-*.img"))[-1]
+        for to in (newest, IMG):
+            r = go(t, "new", to)
+            ok(r == "done" and I.sha(t.lun[0], sysr["sector"] * I.S, sysr["sectors"] * I.S) == I.sha(to)
+               and all(t.at(0, x, 1) == v for x, v in used.items()), f"update to {to.stem}, data kept" + ("" if r == "done" else f" ({r})"))
+        t = Tablet(d); r = go(t, "new", IMG)
+        ok("cannot be updated" in r and not t.writes and not t.reset, "update of a stock tablet: refused, nothing written")
+        # images `update` must refuse before it talks to the tablet
+        bad = d / "bad.img"; subprocess.run(["cp", "-c", IMG, bad], check=True); bad.chmod(0o600)
+        shutil.copy(IMG.with_suffix(".sha256"), d / "bad.sha256")
+        with open(bad, "r+b") as f:
+            f.seek(1 << 30); f.write(b"\x01")
+        t.writes = []
+        ok("damaged" in go(t, "new", bad) and not t.writes, "a damaged image: refused")
+        real, I.prop = I.prop, lambda img, key: "2026-11-01"
+        ok("older than" in go(t, "new", IMG) and not t.writes, "an older security patch: refused")
+        I.prop = real
         # a tablet that is not the backed-up one
         for lun, sector, what in ((0, 2, "partition table"), (4, I.gpt(I.head(I.B4, 64 * I.S))["boot_a"][0], "boot_a"),
                                   (0, I.SUPER + m["vendor"][0][0] // I.S + 7, "vendor_a"), (0, I.MISC, "misc")):

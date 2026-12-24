@@ -6,6 +6,8 @@
     install.py check    write them into a COPY of the backup and check the result, both ways (install, then restore)
     install.py install --yes-erase-this-tablet      write to the tablet (in EDL), read back, restart
     install.py restore --yes-erase-this-tablet      the same with the stock bytes
+    install.py update IMAGE --yes-replace-the-system      only the system (and the marker): notes, apps and settings stay. Refused unless
+                                                    the tablet already has this installer's tables
 
 Written, and nothing else: a marker in the first sector of misc (put back at the end), the first 1 MiB of super (only slot 0 of its table changes), the place of the new system in super, vbmeta_a,
 metadata, the first 16 MiB of userdata. vendor_a, boot_a, the partition tables and every calibration partition are only read.
@@ -281,8 +283,31 @@ def read(lun, sector, n, dst):
     die(f"cannot read LUN {lun} {sector}+{n}. The tablet stays in EDL")
 
 
-def write(side):
+def prop(img, key):
+    for l in run(E2 / "debugfs", "-R", "cat /system/build.prop", img).splitlines():
+        if l.startswith(key + "="):
+            return l.split("=", 1)[1].strip()
+    die(f"{img}: no {key}")
+
+
+def updatable(img, m):
+    """An image for `update`: a whole one, of the installed size, with a patch level no older than what this tablet ran (an older one can lock its data for good)"""
+    img = Path(img); side = img.with_suffix(".sha256"); size = next(r["sectors"] for r in m["ranges"] if r["name"] == "system") * S
+    if not img.is_file() or not side.is_file():
+        die(f"no {img} with its .sha256")
+    h = sha(img)
+    if side.read_text().split()[0] != h or img.stat().st_size != size:
+        die("the image is damaged or not of the installed size")
+    level, ran = prop(img, "ro.build.version.security_patch"), (F / "out/patch-level").read_text().strip()
+    if level < ran:
+        die(f"security patch {level} is older than {ran}: the tablet's data could become unreadable")
+    return img, h, level
+
+
+def write(side, update=None):
     m = manifest()
+    if update:
+        img, want, level = updatable(update, m)
     with tempfile.TemporaryDirectory(dir=F / "out") as t:
         t = Path(t); x = t / "r"
         print("checking that this is the backed-up tablet (reading only)")
@@ -298,17 +323,23 @@ def write(side):
             a = SUPER + off // S
             if off % S or n % S or sha(read(0, a, n // S, x)) != sha(B0, a * S, n):
                 die("vendor_a differs from the backup; nothing written")
+        if update:   # metadata and userdata are neither read nor written: the keys to the owner's data are there
+            for r in m["ranges"]:
+                if r["name"] in ("super-table", "vbmeta") and sha(read(r["lun"], r["sector"], r["sectors"], x)) != r["new"]:
+                    die(f"{r['name']} is not the installed one: this tablet cannot be updated; nothing written")
         misc = read(0, MISC, 1, x).read_bytes()
         clean = b"\0" * 832 + misc[832:]
         if misc not in (clean, marked(clean)):
             die("misc holds an unknown message; nothing written")
         (t / "clean").write_bytes(clean); (t / "marked").write_bytes(marked(clean))
         put("marker", 0, MISC, 1, t / "marked", sha(t / "marked"), x)
-        for r in m["ranges"]:
-            put(r["name"], r["lun"], r["sector"], r["sectors"], OUT / side / r["name"], r[side], x)
+        for r in [r for r in m["ranges"] if not update or r["name"] == "system"]:
+            put(r["name"], r["lun"], r["sector"], r["sectors"], img if update else OUT / side / r["name"], want if update else r[side], x)
         for lun, b in ((0, B0), (4, B4)):
             if sha(read(lun, 0, 6, x)) != sha(b, 0, 6 * S):
                 die("a partition table changed. The tablet stays in EDL")
+        if update:
+            (F / "out/patch-level").write_text(level + "\n")
         put("marker removed", 0, MISC, 1, t / "clean", sha(t / "clean"), x)
     edl("reset")
     print("ALL WRITTEN AND VERIFIED, restarting")
@@ -322,5 +353,7 @@ if __name__ == "__main__":
         check()
     elif len(a) == 2 and a[0] in ("install", "restore") and a[1] == "--yes-erase-this-tablet":
         write("new" if a[0] == "install" else "old")
+    elif len(a) == 3 and a[0] == "update" and a[2] == "--yes-replace-the-system":
+        write("new", update=a[1])
     else:
         sys.exit(__doc__)

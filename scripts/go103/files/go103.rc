@@ -58,3 +58,14 @@ service go103-look /system/bin/sh /system/bin/go103-look.sh first
     seclabel u:r:su:s0
     disabled
     oneshot
+
+# settings changed since the first build, each once (go103-steps.sh)
+service go103-steps /system/bin/sh /system/bin/go103-steps.sh
+    user root
+    group root
+    seclabel u:r:su:s0
+    disabled
+    oneshot
+
+on property:sys.boot_completed=1
+    start go103-steps

@@ -172,8 +172,9 @@ static void device_profile_select(const char *forced) {   /* forced: --device NA
 /* --panel-only: the first runs on a new device. The panel and nothing else: no Android setting, service, key or power
    command. Queries still run; anything else is counted, logged and answered as failed. */
 static int panel_only = 0; static long panel_only_held = 0;
+static __thread int go103_pass = 0;   /* this thread is carrying out an event of go103_event_kind 3: its commands run */
 static int system_gate(const char *cmd) {
-    if (!panel_only || shell_is_query(cmd)) return system(cmd);
+    if (!panel_only || go103_pass || shell_is_query(cmd)) return system(cmd);
     if (panel_only_held++ < 40) fprintf(stderr, "epdbridge: panel-only: held: %.120s\n", cmd);
     return -1;
 }
@@ -4001,7 +4002,7 @@ static void events_tick(double t) {
             if (c != '\n') break;   /* its end not written yet */
             events_pos = ftell(f); fprintf(stderr, "epdbridge: an event line over %d bytes skipped\n", (int)sizeof line - 1); continue;
         }
-        *nl = 0; events_pos = ftell(f); if (events_seen <= 0) __atomic_store_n(&poll_scr_want, 1, __ATOMIC_RELEASE); events_seen = t; if (!strstr(line, "HEARTBEAT")) ev_real_at = t; handle_event(line); }
+        *nl = 0; events_pos = ftell(f); if (events_seen <= 0) __atomic_store_n(&poll_scr_want, 1, __ATOMIC_RELEASE); if (!IS_GO103 || events_seen > 0 || strstr(line, " HEARTBEAT") || strstr(line, " SERVICE_UP")) events_seen = t;   /* Go 10.3: only the helper's own words say it is there; a page's single event stopped the polls without it */ if (!strstr(line, "HEARTBEAT")) ev_real_at = t; handle_event(line); }
     fclose(f);
 }
 static int sleep_shown = 0;
@@ -5181,7 +5182,7 @@ static void secure_tick(double t) {
    qs_click_start drop theirs. */
 static int close_all_busy = 0;
 static void *close_all_thread(void *arg) {
-    (void)arg;
+    (void)arg; go103_pass = IS_GO103;
     int ids[96], n = 0;
     FILE *f = popen("/system/bin/dumpsys activity recents 2>/dev/null", "r");
     if (f) {
@@ -5274,7 +5275,25 @@ static void reading_tick(double t) {
 }
 
 static void cover_decide(double t, int opened);
+/* Go 10.3: Android does these itself */
+static void go103_action(const char *ev) {
+    const char *c = !strncmp(ev, "OPEN_SHADE", 10) ? "/system/bin/cmd statusbar expand-notifications" : !strncmp(ev, "SLEEP_REQUEST", 13) ? "/system/bin/input keyevent KEYCODE_SLEEP"
+                  : !strncmp(ev, "REBOOT", 6) ? "/system/bin/svc power reboot" : !strncmp(ev, "POWER_OFF", 9) ? "/system/bin/svc power shutdown" : NULL;
+    if (!c) return;
+    char run[128]; snprintf(run, sizeof run, "%s >/dev/null 2>&1 &", c); go103_pass = 1; int rc = system(run); go103_pass = 0;
+    fprintf(stderr, "epdbridge: %s -> Android (rc %d)\n", ev, rc);
+}
+static void handle_event_any(const char *line);
 static void handle_event(const char *line) {
+    if (IS_GO103 && panel_only) {
+        const char *sp = strchr(line, ' '), *ev = sp ? sp + 1 : line; int k = go103_event_kind(ev);
+        if (k == 0) return;
+        if (k == 2) { go103_action(ev); return; }
+        go103_pass = k == 3;
+    }
+    handle_event_any(line); go103_pass = 0;
+}
+static void handle_event_any(const char *line) {
     /* "<ms> WORD ..." lines from the app's accessibility service */
     const char *sp = strchr(line, ' '); const char *ev = sp ? sp + 1 : line;
     const char *kg = strstr(ev, "keyguard="); int kgv = kg ? atoi(kg + 9) : -1;
@@ -5403,6 +5422,9 @@ static void handle_event(const char *line) {
              Rolling this daemon back: run `cmd window fixed-to-user-rotation default` too. */
         else if (!strcmp(what, "rotation")) snprintf(cmd, sizeof cmd, on ? "/system/bin/dumpsys sensorservice enable; /system/bin/cmd window fixed-to-user-rotation default; /system/bin/cmd window user-rotation free"   /* sensors back FIRST: the window manager registers its orientation listener at "free" */ : "/system/bin/cmd window user-rotation lock; /system/bin/cmd window fixed-to-user-rotation enabled; /system/bin/dumpsys sensorservice enable; /system/bin/dumpsys sensorservice restrict %s%s", sensor_allow(), sensor_renew());   /* enable first: "restrict" only acts from NORMAL; while already RESTRICTED it is ignored and the old allow-list stays (measured 2026-09-22) */
         else if (!strcmp(what, "rotate")) snprintf(cmd, sizeof cmd, "/system/bin/cmd window user-rotation lock %d; /system/bin/cmd window fixed-to-user-rotation enabled; /system/bin/dumpsys sensorservice enable; /system/bin/dumpsys sensorservice restrict %s%s", on & 3, sensor_allow(), sensor_renew());
+        /* Go 10.3: the plain lock only. "fixed-to-user-rotation" and the sensor restriction outlive this program, and nothing there undoes them */
+        if (IS_GO103 && !strcmp(what, "rotation")) snprintf(cmd, sizeof cmd, "/system/bin/cmd window user-rotation %s", on ? "free" : "lock");
+        if (IS_GO103 && !strcmp(what, "rotate")) snprintf(cmd, sizeof cmd, "/system/bin/cmd window user-rotation lock %d", on & 3);
         if (cmd[0] && (!strcmp(what, "rotation") || !strcmp(what, "rotate"))) {
             /* rotation commands run in order and synchronously (fast; capped at 6 s) so two quick
                taps cannot race each other, and the exit status is logged */
@@ -5574,7 +5596,7 @@ static void handle_event(const char *line) {
             int adj = strstr(cls, "QuickAdjustActivity") != NULL; if (adj != adjust_mode) { adjust_mode = adj; btn_log(adj ? "quick adjustments open: buttons are its up/down" : "quick adjustments closed: buttons back to their mapping"); }
             state_write();
         }
-        if (kgv == 1 && !in_keyguard && wake_at == 0 && !sleeping && sleep_stage == 0) {
+        if (!IS_GO103 && kgv == 1 && !in_keyguard && wake_at == 0 && !sleeping && sleep_stage == 0) {
             /* Android locked on its own (its screen timeout): freeze now so its keyguard never
                reaches the panel; the next wake goes through our lock screen */
             in_keyguard = 1; sleeping = 1; apply_mode(fg_mode); fprintf(stderr, "epdbridge: android locked on its own, panel frozen\n"); return;
@@ -6148,7 +6170,8 @@ static void touch_lock_set(int on, const char *why) {
 }
 static void app_cmd(const char *cmd) {
     char c[400]; snprintf(c, sizeof c, "/system/bin/am broadcast -n com.bookedos.epdsettings/.CmdReceiver -a com.bookedos.epdsettings.CMD --es cmd %s --es pkg '%s' >/dev/null 2>&1 &", cmd, btn_fg_pkg);
-    system(c);
+    int was = go103_pass; if (IS_GO103 && !strcmp(cmd, "state_sync")) go103_pass = 1;
+    system(c); go103_pass = was;
 }
 /* EinkBro's page jump, system-wide: the app scrolls however it likes (Chromium animates a PAGE_DOWN over
    ~200 ms, a gesture drags), the panel sees none of it, and the settle paints the finished page once in
@@ -6587,6 +6610,7 @@ static void *state_poller(void *a) {
         java_renderers_tick();
         sleep_timers_tick();
         double tp = now();
+        if (IS_GO103 && events_seen > 0 && tp - events_seen >= 120.0) events_seen = 0;   /* the helper is gone (it beats every 45 s): the polls run again */
         int feed = events_seen > 0;
         /* 2026-09-17: "silent for 3 s" is the normal state of an idle reader, the lock screen and the
            PIN pad, so the fallback ran every 5 s exactly then: dumpsys window (100 to 130 ms) and
@@ -6594,7 +6618,7 @@ static void *state_poller(void *a) {
            landed on stalled at random (black frame at unlock, nav bar late, PIN dots late, panel
            pull-down late). The service now heartbeats every 45 s, so the feed only goes quiet for
            two minutes when the service is really gone: poll only then, and at most every 30 s. */
-        int shell_ok = !feed || (tp - events_seen >= 120.0 && tp - poll_last_shell >= 30.0);
+        int shell_ok = !feed || (IS_GO103 && in_keyguard && !screen_off)   /* the lock screen's going is told by no event used there (go103_event_kind) */ || (tp - events_seen >= 120.0 && tp - poll_last_shell >= 30.0);
         char b[512] = {0}, b2[512] = {0};
         /* One window dump, three answers: the focus, the keyguard, and the display rotation. The
            dump is written once and grepped twice, since a single grep -m3 could stop on three
@@ -6944,6 +6968,7 @@ static void theme_tick(double t) {
         ce_check = t; boot_ce = (system("/system/bin/getprop sys.user.0.ce_available | /system/bin/grep -q true") == 0);
         if (!boot_ce && t - boot_done_at < 20.0) return;   /* a locked user (PIN before boot) can only wait so long: after 20 s go anyway, the launcher parts of the script skip what they cannot read */
     }
+    if (IS_GO103 && panel_only) return;   /* its colours are go103-look.sh's; the script this would run is held */
     if (theme_ready_at == 0) { theme_ready_at = t + 4.0; return; }
     /* 2026-09-26 sweep: the colour check ran every 30 s for ever, display off included: a shell, timeout and cmd
        each time (30 to 40 ms), 2 a minute all night. With the display off nothing is painted and no palette can
@@ -7644,17 +7669,20 @@ static void services_tick(double t) {
     svc_next = t + (t < 150 ? 5.0 : 10.0);
     {
         /* an empty answer means dumpsys was slow or the service is restarting: leave it alone */
-        if (buf[0] && !strstr(buf, OUR_WALLPAPER) && t - svc_last_wp > 20.0) {
+        if (!IS_GO103 && buf[0] && !strstr(buf, OUR_WALLPAPER) && t - svc_last_wp > 20.0) {
             svc_last_wp = t; svc_wp_fixes++;
             system("/system/bin/cmd activity broadcast -a com.bookedos.epdsettings.APPLY_WALLPAPER -n com.bookedos.epdsettings/.WallpaperReceiver >/dev/null 2>&1 &");
             fprintf(stderr, "epdbridge: live wallpaper had been dropped, restoring it (fix %d)\n", svc_wp_fixes);
         }
     }
     {
-        if (acc[0] && !strstr(acc, "epdsettings") && t - svc_last_acc > 20.0) {
-            svc_last_acc = t; svc_acc_fixes++;
-            system("/system/bin/timeout 6 /system/bin/sh -c '/system/bin/cmd settings put secure enabled_accessibility_services " OUR_A11Y "; /system/bin/cmd settings put secure accessibility_enabled 1' >/dev/null 2>&1 &");
-            fprintf(stderr, "epdbridge: accessibility service had been turned off, re-enabling it (fix %d)\n", svc_acc_fixes);
+        if (acc[0] && !strstr(acc, "epdsettings") && t - svc_last_acc > (IS_GO103 && svc_acc_fixes >= 5 ? 3600.0 : 20.0) && !(IS_GO103 && access("/data/local/tmp/helper.stop", F_OK) == 0)) {   /* helper.stop: the owner's way to leave it off */
+            svc_last_acc = t; svc_acc_fixes++; go103_pass = IS_GO103;
+            char list[320] = "", put_[800]; acc[strcspn(acc, "\r\n")] = 0;   /* Go 10.3: the owner's other services stay */
+            if (IS_GO103 && strcmp(acc, "null") && acc[strspn(acc, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/:")] == 0) snprintf(list, sizeof list, ":%s", acc);
+            snprintf(put_, sizeof put_, "/system/bin/timeout 6 /system/bin/sh -c '/system/bin/cmd settings put secure enabled_accessibility_services " OUR_A11Y "%s; /system/bin/cmd settings put secure accessibility_enabled 1' >/dev/null 2>&1 &", list);
+            system(put_);
+            fprintf(stderr, "epdbridge: accessibility service had been turned off, re-enabling it (fix %d)\n", svc_acc_fixes); go103_pass = 0;
         }
     }
 }
@@ -11562,7 +11590,7 @@ static void eng_state_save(double t, int force, const char *why) {
     eng_s.gen++; eng_s.mode_at_save = (uint32_t)cfg_engine_mode; eng_s.failures = eng_failures; eng_state_seal(&eng_s, fp);
     int fd = open(ENG_STATE_FILE ".tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600); int ok = 0;
     if (fd >= 0) { ok = write(fd, &eng_s, sizeof eng_s) == (ssize_t)sizeof eng_s; if (fsync(fd) < 0) ok = 0; close(fd); if (ok) ok = rename(ENG_STATE_FILE ".tmp", ENG_STATE_FILE) == 0; }
-    if (ok) { eng_saves++; eng_last_save = t; eng_state_valid = 1; } else { unlink(ENG_STATE_FILE ".tmp"); fprintf(stderr, "epdbridge: engine: state save failed: %s\n", strerror(errno)); }
+    if (ok) { eng_saves++; eng_last_save = t; eng_state_valid = 1; } else { eng_last_save = t;   /* the next try in 10 min: it was made on every pass of the loop */ int e = errno; unlink(ENG_STATE_FILE ".tmp"); errno = e; fprintf(stderr, "epdbridge: engine: state save failed: %s\n", strerror(errno)); }
     if (verbose || force) fprintf(stderr, "epdbridge: engine: state %s (%s, gen %u)\n", ok ? "saved" : "not saved", why, eng_s.gen);
     pthread_mutex_unlock(&eng_m);
 }
@@ -11778,6 +11806,7 @@ int main(int argc, char **argv) {
     { /* log straight into the kernel ring (init's stdio_to_kmsg left us on /dev/null) */
       write_str("/proc/sys/kernel/printk_devkmsg", "on\n");   /* /dev/kmsg is rate-limited to ~10 lines per 5 s by default: verbose logs were silently dropped */
       int k = open("/dev/kmsg", O_WRONLY | O_CLOEXEC); if (k >= 0) { dup2(k, 2); close(k); static char logbuf[2048]; setvbuf(stderr, logbuf, _IOLBF, sizeof logbuf); } }   /* musl gives stderr a tiny buffer: long lines were reaching kmsg in fragments */
+    if (IS_GO103) mkdir("/data/local/onyx", 0755);   /* the engine's own files */
     if (IS_GO103) {   /* one program drives the panel: the trial's go103-panel takes the same lock */
         int lk = open("/data/local/tmp/panel.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0600);
         if (lk >= 0 && flock(lk, LOCK_EX | LOCK_NB) != 0) { fprintf(stderr, "epdbridge: another program holds the panel lock: nothing done\n"); return 3; }
@@ -12882,7 +12911,7 @@ int main(int argc, char **argv) {
         if (TICK_DUE(80, 0)) { alarm(45); clearerr(stderr);   /* a loop stalled 45 s dies and is restarted by init; a failed log write must not silence us for good */
             if (TICK_DUE(2400, 0)) { int k = open("/dev/kmsg", O_WRONLY | O_CLOEXEC); if (k >= 0) { dup2(k, 2); close(k); } }
             pen_pump();
-            double c0 = now(); load_conf(); sec(2, now() - c0); vblank_tick(); gms_doze_tick(); pen_pump(); double t1 = now(); if (t - events_seen > 3.0) foreground_tick(); double t2 = now(); sec(3, t2 - t1); if (t - events_seen > 3.0) screen_state_tick(); double t3 = now(); sec(4, t3 - t2);
+            double c0 = now(); load_conf(); sec(2, now() - c0); vblank_tick(); gms_doze_tick(); pen_pump(); double t1 = now(); if (t - events_seen > 3.0 || (IS_GO103 && in_keyguard)) foreground_tick(); double t2 = now(); sec(3, t2 - t1); if (t - events_seen > 3.0) screen_state_tick(); double t3 = now(); sec(4, t3 - t2);
             health_tick(); pen_pump(); double h1 = now(); sec(6, h1 - t3);
             first_boot_defaults(); skip_swipe_tick(); anim_off_tick(); theme_tick(t); pen_pump(); double h2 = now(); sec(7, h2 - h1);
             services_tick(t); pen_pump(); double h3 = now(); sec(8, h3 - h2);

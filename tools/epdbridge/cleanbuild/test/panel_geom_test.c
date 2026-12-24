@@ -102,5 +102,16 @@ int main(void) {
         for (unsigned x = 0; x < 70; x++) { unsigned char *o = z + x * 4, g = x < w ? ((o[0] + 2 * o[1] + o[2]) / 4 < 0x90 ? 0 : 255) : 0; for (int c = 0; c < 4; c++) if (q[x * 4 + c] != (x < w && c < 3 ? g : o[c])) ok = 0; }
         T(ok);
     }
+    {   /* every word the apps send (run.sh lists them from the sources) has its place; the sleep, wake and lock words do nothing */
+        static const struct { const char *ev; int k; } e[] = { {"HEARTBEAT",1}, {"SERVICE_UP keyguard=0",1}, {"WINDOW a.b c.D keyguard=1",1}, {"ROTATION 1",1}, {"ROTATED",1}, {"NIGHT 1",1},
+            {"STOCK_TEMP a fast",1}, {"SCROLL_GESTURE",1}, {"SCROLL down 5px sent",1}, {"DRAG 1",1}, {"STATUS_ICONS",1}, {"OPEN_SHADE",2}, {"SLEEP_REQUEST",2}, {"REBOOT",2}, {"POWER_OFF",2},
+            {"OPEN_PANEL",3}, {"SET wifi 1",3}, {"LAUNCH a/b c",3}, {"CLOSE_ALL",3}, {"TZ_SET Europe/Paris",3}, {"AUTO_ROTATE 1",0},
+            {"SCREEN_OFF",0}, {"SCREEN_ON keyguard=1",0}, {"UNLOCKED",0}, {"SHUTDOWN",0}, {"LOCK_SHOWN",0}, {"LOCK_IDLE",0}, {"SLEEP_SCREEN_SHOWN",0}, {"POWERED_OFF_SHOWN",0}, {"POWER plugged=1",0},
+            {"COVER_RAW prox=1",0}, {"COVER_SENSE covered=1",0}, {"ANIM_BOX off",0}, {"TOUCH_LOCK 1",0}, {"QS_CLICK a/b",0}, {"QS_ADD a/b",0}, {"SETX 1",0}, {"",0} };
+        for (size_t i = 0; i < sizeof e / sizeof *e; i++) T(go103_event_kind(e[i].ev) == e[i].k);
+#ifdef EVENT_WORDS
+        static const char *const w[] = { EVENT_WORDS }; for (size_t i = 0; i < sizeof w / sizeof *w; i++) { int known = 0; for (size_t j = 0; j < sizeof e / sizeof *e; j++) { size_t l = strcspn(e[j].ev, " "); known |= l && strlen(w[i]) == l && !strncmp(w[i], e[j].ev, l); } if (!known) printf("event word without a place: %s\n", w[i]); T(known); }
+#endif
+    }
     printf("panel_geom: %d cases, %d failed\n", n, bad); return bad != 0;
 }

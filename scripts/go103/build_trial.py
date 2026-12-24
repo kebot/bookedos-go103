@@ -160,7 +160,7 @@ def main():
         for src, path, mode, lab in (
                 ("rw-system.sh", "/system/bin/rw-system.sh", "0755", "phhsu_exec"), ("phh-on-boot.sh", "/system/bin/phh-on-boot.sh", "0755", "phhsu_exec"),
                 ("go103-onepicture.sh", "/system/bin/go103-onepicture.sh", "0755", "system_file"),
-                ("go103-look.sh", "/system/bin/go103-look.sh", "0755", "system_file"),
+                ("go103-look.sh", "/system/bin/go103-look.sh", "0755", "system_file"), ("go103-steps.sh", "/system/bin/go103-steps.sh", "0755", "system_file"),
                 ("vndk.rc", f"{INIT}/vndk.rc", "0644", "system_file"), ("go103.rc", f"{INIT}/go103.rc", "0644", "system_file")):
             put[path] = ((HERE / "files" / src).read_bytes(), mode, lab)
         if a.install:
