@@ -2,12 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # One-shot trial on the Go 10.3 (docs/port-go103/01, C5). Steps that change the tablet need --yes, each time.
 #   check | push --yes | install --yes | wait | start --yes        on stock
-#   again --yes                                                    on stock: one more start of the installed trial, its data kept (not yet tried)
+#   again --yes                                                    on stock: one more start of the installed trial, its data kept
 #   confirm | facts | logs                                         in the trial (within 10 minutes of its start)
 #   engine start|stop|log                                       in the trial: the display engine (v2 starts it by itself)
 #   back | cleanup --yes                                           return to stock; remove the trial from stock
 set -euo pipefail
-B=${GO103_FILES:-$HOME/codes/go103-files}; IMG=$B/out/trial-v2.img; GZ=$IMG.gz; DEV=/storage/emulated/0/Download/go103-trial.gz
+B=${GO103_FILES:-$HOME/codes/go103-files}; IMG=$B/out/trial-v3.img; GZ=$IMG.gz; DEV=/storage/emulated/0/Download/go103-trial.gz
 DATA=$((8 << 30)); STOCK=2026-05-19_22-31_4.2-rel_0519_c76f35ce8; PK=com.android.dynsystem
 sh_() { adb shell "$@" </dev/null | tr -d '\r'; }
 die() { echo "STOP: $*" >&2; exit 1; }
@@ -15,7 +15,7 @@ yes_() { [ "${1:-}" = --yes ] || die "this changes the tablet: add --yes after t
 stock() { [ "$(sh_ getprop ro.product.vendor.model)" = Go103 ] || die "not a Go103"; case "$(sh_ getprop ro.build.display.id)" in *"$STOCK"*) ;; *) die "not the stock system that was backed up";; esac; }
 trial() { [ "$(sh_ getprop ro.build.version.sdk)" = 37 ] || die "the trial is not running"; }
 check() {
-  stock; [ "$(cut -d' ' -f1 "$B/out/trial-v2.sha256")" = "$(shasum -a 256 "$IMG" | cut -d' ' -f1)" ] || die "image hash"
+  stock; [ "$(cut -d' ' -f1 "$B/out/trial-v3.sha256")" = "$(shasum -a 256 "$IMG" | cut -d' ' -f1)" ] || die "image hash"
   local st lv free total size; st=$(sh_ gsi_tool status 2>/dev/null | tail -1); [ "$st" = normal ] || die "a trial exists already: $st"
   lv=$(sh_ dumpsys battery | awk '/ level:/{print $2}'); [ "$lv" -ge 60 ] || die "battery $lv %"
   read -r total free < <(sh_ df /data | awk 'END{print $2, $4}'); size=$(( ($(stat -f %z "$IMG") + $(stat -f %z "$GZ") + DATA) / 1024 ))

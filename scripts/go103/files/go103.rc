@@ -32,6 +32,7 @@ on property:init.svc.adbd=running
 
 on property:init.svc.surfaceflinger=running
     exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark surfaceflinger
+    exec_background u:r:su:s0 root -- /system/bin/go103-onepicture.sh
 
 on property:sys.shutdown.requested=*
     exec_background u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard mark shutdown

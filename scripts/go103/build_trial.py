@@ -11,7 +11,9 @@ HERE = Path(__file__).resolve().parent
 E2 = Path("/opt/homebrew/opt/e2fsprogs/sbin")
 BASE_SIZE = 3122057216
 INIT = "/system/etc/init"
-REMOVE_TREES = (  # Google (I3)
+REMOVE_TREES = (  # settings for other phones; at each start it hands the panel driver separate layers, which crashes the kernel
+    "/system/priv-app/TrebleApp",
+    # Google (I3)
     "/system/product/priv-app/Phonesky", "/system/product/priv-app/GooglePartnerSetup", "/system/system_ext/priv-app/GoogleServicesFramework")
 REMOVE = (
     "/system/product/apex/com.google.android.gmssystem.prodvic.apex",
@@ -143,6 +145,7 @@ def main():
 
         for src, path, mode, lab in (
                 ("rw-system.sh", "/system/bin/rw-system.sh", "0755", "phhsu_exec"), ("phh-on-boot.sh", "/system/bin/phh-on-boot.sh", "0755", "phhsu_exec"),
+                ("go103-onepicture.sh", "/system/bin/go103-onepicture.sh", "0755", "system_file"),
                 ("vndk.rc", f"{INIT}/vndk.rc", "0644", "system_file"), ("go103.rc", f"{INIT}/go103.rc", "0644", "system_file")):
             put[path] = ((HERE / "files" / src).read_bytes(), mode, lab)
         put["/system/bin/go103-trialguard"] = (a.guard.read_bytes(), "0755", "system_file")

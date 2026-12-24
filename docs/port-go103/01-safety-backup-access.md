@@ -173,4 +173,15 @@ Weather and Feeds in `/system/product/app`; BookedKeyboard, three-button navigat
 the first start. Left out: overlays (U4: a wrong one stops zygote) and E-Ink Settings (U6: it shows a front light this tablet lacks).
 Its first start came up by itself with the engine, all eight apps and the settings, and was confirmed. About three minutes after
 the start, while Notes was being opened, the kernel crashed: USB showed 05c6:900E (memory dump mode), adb was gone, and it did
-not restart alone. Cause unknown. The kernel log of that start is in `/metadata/go103/kmsg.txt` (`kmsg.old.txt` after the next one).
+not restart alone. Holding the power button brought stock back; `trial.sh again --yes` started the same trial with its data.
+
+**Cause (from the saved kernel log and logcat):** the base's `me.phh.treble.app` runs `SurfaceFlinger 1008 0` some seconds after
+the start ("Set surface flinger hwc overlay to true"), which undid the engine's `1008 1`. The next new window (Notes) went to the
+panel driver as separate layers, narrow strips it read with the wrong stride (`__sde_plane_atomic_update_epdc(): error!`, 26 times),
+and the kernel died 0.4 s later. The engine repeats its call only every 60 s. In trial 1 the app ran before the engine was started.
+In the running trial 2 the app is disabled (kept over restarts); then 4 sleep and wake rounds, app switching, scrolling, shade and
+Recents gave no driver error.
+
+**Fourth build, `go103-trial-20261224-181014`** (`trial-v3.img`, not installed): as trial 2, without that app, and
+`go103-onepicture.sh` sets `1008 1` each time SurfaceFlinger starts.
+
