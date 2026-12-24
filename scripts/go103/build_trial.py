@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Build the Go 10.3 one-shot trial image: base + safety + adb + logs (docs/port-go103/02, I3-I14a). The display engine is in it, started by hand.
+
+Every edit is offline, on a copy, and read back. The result ends in a new AVB hashtree footer (I5b).
+"""
+import argparse, hashlib, re, shutil, struct, subprocess, tempfile, time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+E2 = Path("/opt/homebrew/opt/e2fsprogs/sbin")
+BASE_SIZE = 3122057216
+INIT = "/system/etc/init"
+REMOVE_TREES = (  # Google (I3)
+    "/system/product/priv-app/Phonesky", "/system/product/priv-app/GooglePartnerSetup", "/system/system_ext/priv-app/GoogleServicesFramework")
+REMOVE = (
+    "/system/product/apex/com.google.android.gmssystem.prodvic.apex",
+    # root scripts and tools of the base that write to super, misc, vbmeta or the partition table (I6, I7)
+    "/system/bin/phh-ota", "/system/bin/phh-remotectl.sh", "/system/bin/twrp.sh", "/system/bin/phh-securize.sh", "/system/bin/phh-on-data.sh",
+    "/system/bin/phh-prop-handler.sh", "/system/bin/power-mode-monitor.sh", "/system/bin/vndk-detect", "/system/bin/lptools", "/system/bin/remount",
+    "/system/bin/enable-verity", "/system/bin/disable-verity", "/system/bin/set-verity-state", "/system/bin/bootctl", "/system/bin/misctrl",
+    "/system/bin/snapshotctl", "/system/bin/uncrypt", "/system/bin/clean_scratch_files",
+    *(f"{INIT}/{n}.rc" for n in ("phh-ota", "phh-remotectl", "twrp", "update_engine", "update_verifier", "misctrl", "kcmdlinectrl", "uncrypt",
+                                 "clean_scratch_files", "8849-proinfo")))
+PROPS = """
+# --- Go 10.3 trial ---
+ro.debuggable=1
+ro.adb.secure=1
+persist.sys.usb.config=adb
+persist.vendor.usb.config=adb
+persist.sys.disable_rescue=true
+persist.sys.vndk=30
+ro.control_privapp_permissions=log
+ro.surface_flinger.use_color_management=false
+ro.surface_flinger.primary_display_orientation=ORIENTATION_270
+ro.sf.lcd_density=300
+vendor.display.disable_partial_split=1
+qemu.hw.mainkeys=0
+persist.traced.enable=0
+"""
+
+
+def run(*a, **k):
+    r = subprocess.run([str(x) for x in a], capture_output=True, text=True, stdin=subprocess.DEVNULL, **k)
+    if r.returncode:
+        raise SystemExit(f"{Path(str(a[0])).name} failed ({r.returncode}): {r.stdout[-1500:]}{r.stderr[-1500:]}")
+    return r.stdout
+
+
+def dbg(img, cmd, binary=False):
+    r = subprocess.run([str(E2 / "debugfs"), "-R", cmd, str(img)], capture_output=True, stdin=subprocess.DEVNULL, check=True)
+    return r.stdout if binary else r.stdout.decode("utf-8", "replace")
+
+
+def exists(img, p):
+    return "Inode:" in dbg(img, f"stat {p}")
+
+
+def cat(img, p):
+    if not exists(img, p):
+        raise SystemExit(f"missing in base: {p}")
+    return dbg(img, f"cat {p}", True)
+
+
+def label(img, p):
+    m = re.search(r'security\.selinux \(\d+\) = "u:object_r:(\w+):s0', dbg(img, f"ea_list {p}"))
+    if not m:
+        raise SystemExit(f"no label on {p}")
+    return m[1]
+
+
+def tree(img, p):
+    """files first, then folders, deepest first"""
+    files, dirs = [], []
+    for ino, mode, name in re.findall(r"^/(\d+)/(\d+)/[^/]*/[^/]*/([^/]+)/", dbg(img, f"ls -p {p}"), re.M):
+        if name in (".", ".."):
+            continue
+        if mode.startswith("04"):
+            f, d = tree(img, f"{p}/{name}")
+            files += f; dirs += d
+        else:
+            files.append(f"{p}/{name}")
+    return files, dirs + [p]
+
+
+def edl(text, name):
+    """Every restart after a failure goes to EDL (N11): never to fastboot, never round and round."""
+    out, n = [], 0
+    for line in text.splitlines(keepends=True):
+        m = re.match(r"(\s+)reboot_on_failure\s+\S+\s*$", line)
+        c = re.match(r"(\s+)critical\b(.*)$", line)
+        if m:
+            line, n = f"{m[1]}reboot_on_failure reboot,edl\n", n + 1
+        elif c:
+            args = [x for x in c[2].split() if not x.startswith("target=")]
+            line, n = " ".join([f"{c[1]}critical", *args, "target=edl"]) + "\n", n + 1
+        out.append(line)
+    return "".join(out), n
+
+
+def once(text, old, new, what):
+    if text.count(old) != 1:
+        raise SystemExit(f"{what}: expected one match, found {text.count(old)}")
+    return text.replace(old, new)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for n in ("base", "virt-apex", "guard", "engine", "matrix5", "stock-system", "adb-key", "avbtool", "key", "out"):
+        p.add_argument("--" + n, type=Path, required=True)
+    a = p.parse_args()
+    for f in (a.base, a.virt_apex, a.guard, a.engine, a.matrix5, a.stock_system, a.adb_key, a.avbtool, a.key):
+        if not f.is_file():
+            raise SystemExit(f"missing: {f}")
+    if a.base.stat().st_size != BASE_SIZE:
+        raise SystemExit("not the pinned base image")
+    build = time.strftime("go103-trial-%Y%m%d-%H%M%S")
+    with tempfile.TemporaryDirectory(dir=a.out.parent) as t:
+        t = Path(t)
+        img = t / "system.img"
+        run("cp", "-c", a.base, img)
+        run("python3", "-I", a.avbtool, "erase_footer", "--image", img)
+        put = {}     # path -> (bytes, mode, label)
+
+        # restart targets
+        total = 0
+        for d in (INIT, f"{INIT}/hw", "/system/system_ext/etc/init", "/system/product/etc/init"):
+            for name in re.findall(r"^/\d+/10\d+/[^/]*/[^/]*/([^/]+\.rc)/", dbg(img, f"ls -p {d}"), re.M):
+                path = f"{d}/{name}"
+                if path in REMOVE:
+                    continue
+                old = cat(img, path).decode()
+                new, n = edl(old, path)
+                total += n
+                if path == f"{INIT}/hw/init.rc":
+                    new = once(new, "    exec_start apexd-bootstrap\n", "    exec u:r:phhsu_daemon:s0 root -- /system/bin/go103-trialguard start\n"
+                               "    start go103-watch\n    exec_start apexd-bootstrap\n", path)
+                if new != old:
+                    put[path] = (new.encode(), "0644", label(img, path))
+        if total < 14:
+            raise SystemExit(f"only {total} restart targets found")
+
+        for src, path, mode, lab in (
+                ("rw-system.sh", "/system/bin/rw-system.sh", "0755", "phhsu_exec"), ("phh-on-boot.sh", "/system/bin/phh-on-boot.sh", "0755", "phhsu_exec"),
+                ("vndk.rc", f"{INIT}/vndk.rc", "0644", "system_file"), ("go103.rc", f"{INIT}/go103.rc", "0644", "system_file")):
+            put[path] = ((HERE / "files" / src).read_bytes(), mode, lab)
+        put["/system/bin/go103-trialguard"] = (a.guard.read_bytes(), "0755", "system_file")
+        put["/system/bin/epdbridge"] = (a.engine.read_bytes(), "0755", "system_file")
+        put["/system/etc/epdbridge.device"] = (b"go103\n", "0644", "system_file")
+        put["/system/etc/go103-build"] = ((build + "\n").encode(), "0644", "system_file")
+        put["/system/apex/com.android.virt.apex"] = (a.virt_apex.read_bytes(), "0644", label(img, "/system/apex/com.android.virt.apex"))
+
+        # properties: later files win, and product is the last one init reads
+        bp = cat(img, "/system/build.prop").decode()
+        put["/system/build.prop"] = (once(bp, "\nro.debuggable=0\n", "\nro.debuggable=1\n", "build.prop").encode(), "0600", "system_file")
+        put["/system/product/etc/build.prop"] = (cat(img, "/system/product/etc/build.prop") + PROPS.encode(), "0600", label(img, "/system/product/etc/build.prop"))
+        key = a.adb_key.read_bytes()
+        if not re.fullmatch(rb"[A-Za-z0-9+/=]+( \S+)?\s*", key):
+            raise SystemExit("not an adb public key")
+        put["/system/product/etc/security/adb_keys"] = (key.split()[0] + b" owner\n", "0644", "adb_keys_file")
+
+        # vendor fit (I9), stock input and waveform files (I11)
+        ue = cat(img, "/system/etc/ueventd.rc").decode()
+        put["/system/etc/ueventd.rc"] = (once(ue, "import /vendor/etc/ueventd.rc\n", "import /vendor/ueventd.rc\nimport /vendor/etc/ueventd.rc\n", "ueventd").encode(),
+                                         "0644", "system_file")
+        put["/system/etc/vintf/compatibility_matrix.5.xml"] = (a.matrix5.read_bytes(), "0644", "system_file")
+        for f in ("cyttsp5_mt.idc", "onyx_emp_Wacom_I2C_Digitizer.idc"):
+            put[f"/system/usr/idc/{f}"] = (cat(a.stock_system, f"/system/usr/idc/{f}"), "0644", "system_file")
+        put["/waveform/eink_waveform.wbf"] = (cat(a.stock_system, "/waveform/eink_waveform.wbf"), "0644", "rootfs")
+        dirs = {"/waveform": "rootfs", "/system/product/etc/security": "system_file"}
+        links = {"/firmware": "/vendor/firmware_mnt", "/dsp": "/vendor/dsp"}
+
+        cmds, gone = [], []
+        for r in REMOVE_TREES:
+            files, ds = tree(img, r)
+            if not files:
+                raise SystemExit(f"nothing at {r}")
+            cmds += [f"rm {f}" for f in files] + [f"rmdir {d}" for d in ds]
+            gone.append(r)
+        for r in REMOVE:
+            if exists(img, r):
+                cmds.append(f"rm {r}"); gone.append(r)
+            else:
+                print("note: not in base:", r)
+
+        def lab(name):
+            f = t / f"l_{name}"
+            f.write_bytes(f"u:object_r:{name}:s0\0".encode())
+            return f.name
+        for d, l in dirs.items():
+            if not exists(img, d):
+                cmds += [f"mkdir {d}", f"set_inode_field {d} mode 040755", f"ea_set -f {lab(l)} {d} security.selinux"]
+        for l, target in links.items():
+            if exists(img, l):
+                raise SystemExit(f"already there: {l}")
+            cmds += [f"symlink {l} {target}", f"ea_set -f {lab('rootfs')} {l} security.selinux"]
+        for i, (path, (data, mode, l)) in enumerate(put.items()):
+            (t / f"f{i}").write_bytes(data)
+            if exists(img, path):
+                cmds.append(f"rm {path}")
+            gid = 2000 if path.startswith("/system/bin/") else 0
+            cmds += [f"write f{i} {path}", f"set_inode_field {path} mode 0100{mode[1:]}", f"set_inode_field {path} uid 0",
+                     f"set_inode_field {path} gid {gid}", f"ea_set -f {lab(l)} {path} security.selinux"]
+        (t / "cmds").write_text("\n".join(cmds) + "\n")
+        run(E2 / "debugfs", "-w", "-f", "cmds", img.name, cwd=t)
+
+        # read everything back
+        for path, (data, mode, l) in put.items():
+            st = dbg(img, f"stat {path}")
+            if cat(img, path) != data or label(img, path) != l or not re.search(rf"Type: regular\s+Mode:\s+{mode}\b", st):
+                raise SystemExit(f"read-back failed: {path}")
+        for g in gone:
+            if exists(img, g):
+                raise SystemExit(f"still there: {g}")
+        for l, target in links.items():
+            if f'Fast link dest: "{target}"' not in dbg(img, f"stat {l}"):
+                raise SystemExit(f"bad link {l}")
+        run(E2 / "e2fsck", "-fn", img)
+
+        run("python3", "-I", a.avbtool, "add_hashtree_footer", "--image", img, "--partition_size", BASE_SIZE, "--partition_name", "system",
+            "--do_not_generate_fec", "--hash_algorithm", "sha256", "--algorithm", "SHA256_RSA4096", "--key", a.key)
+        run("python3", "-I", a.avbtool, "verify_image", "--image", img, "--key", a.key)
+        h = hashlib.sha256()
+        with img.open("rb") as f:
+            while b := f.read(1 << 24):
+                h.update(b)
+        img.replace(a.out)
+    a.out.with_suffix(".sha256").write_text(f"{h.hexdigest()}  {a.out.name}\n")
+    print(f"{build}: {total} restart targets to EDL, {len(put)} files written, {len(gone)} removed\n{h.hexdigest()}  {a.out}")
+
+
+main()

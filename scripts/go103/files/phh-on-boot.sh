@@ -1,0 +1,28 @@
+#!/system/bin/sh
+# Go 10.3: the parts of TrebleDroid's phh-on-boot.sh this tablet needs. Left out on purpose: `bootctl
+# mark-boot-successful` (writes the partition table) and "Clear looping services" (stops anything mid-restart).
+if [ ! -e /sys/fs/bpf/netd_shared/map_netd_uid_owner_map ]; then
+    settings put global restricted_networking_mode 0
+    log -t phh-on-boot "restricted networking off: no uid_owner_map"
+fi
+[ -f /sys/fs/fuse/features/fuse_bpf ] || setprop persist.sys.fuse.bpf.override false
+setprop ctl.start media.swcodec
+for i in wpa p2p; do
+    f=/data/misc/wifi/${i}_supplicant.conf
+    [ -f $f ] || cp /vendor/etc/wifi/wpa_supplicant.conf $f
+    chmod 0660 $f
+    chown wifi:system $f
+done
+# the trial only: no setup pages, awake for 30 minutes (a sleeping e-paper screen looks frozen), `adb root` allowed
+if [ ! -f /data/adbroot/enabled ]; then
+    settings put secure user_setup_complete 1
+    settings put global device_provisioned 1
+    pm disable-user --user 0 org.lineageos.setupwizard
+    am force-stop org.lineageos.setupwizard   # its process keeps Home, Recents and the shade disabled while it lives
+    settings put system screen_off_timeout 1800000
+    for k in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $k 0; done   # each animation frame costs an e-paper refresh
+    cmd uimode night no
+    echo 1 > /data/adbroot/enabled
+    setprop ctl.restart adb_root
+fi
+exit 0

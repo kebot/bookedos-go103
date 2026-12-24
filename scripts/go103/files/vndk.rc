@@ -1,0 +1,25 @@
+# Go 10.3: replaces TrebleDroid's vndk.rc. The property handlers for other phones are gone.
+on post-fs
+    exec - root -- /system/bin/rw-system.sh
+    mount none /system/etc/usb_audio_policy_configuration.xml /vendor/etc/usb_audio_policy_configuration.xml bind
+    start watchdogd-gsi
+
+service phh_on_boot /system/bin/phh-on-boot.sh
+    user root
+    oneshot
+    disabled
+
+on property:sys.boot_completed=1
+    start phh_on_boot
+    chown wifi system /data/misc/wifi
+    chown system wifi /data/misc/wifi/hostapd.conf
+
+on property:vendor.debug.sf.latch_unsignaled=1
+    setprop debug.sf.latch_unsignaled 1
+
+service watchdogd-gsi /system/bin/watchdogd 10 20
+    user root
+    class core
+    oneshot
+    disabled
+    seclabel u:r:watchdogd:s0
