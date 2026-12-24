@@ -20,6 +20,17 @@ val go103Device: Boolean get() = deviceName == "go103"
 /** The panel entries this device has no hardware for: never shown, not even from a saved list. */
 fun absentPanelItems(go103: Boolean): Set<String> = if (go103) setOf(PanelItem.BRIGHTNESS.key, PanelItem.WARMTH.key) else emptySet()
 
+/**
+ * What a swipe down on the status bar asks for. The Go 10.3: the Quick Panel from its whole width (notifications are the panel's
+ * own button), and nothing again within 1.5 s: the panel takes a moment to draw, and a second swipe laid Android's list over it
+ * (2026-12-24). Elsewhere: the right half the Quick Panel, the left half notifications.
+ */
+fun stripSwipe(go103: Boolean, right: Boolean, sincePanelMs: Long): String? = when {
+    go103 -> if (sincePanelMs < 1500) null else "OPEN_PANEL"
+    right -> "OPEN_PANEL"
+    else -> "OPEN_SHADE"
+}
+
 /** Left, top, right, bottom of the "Close all" pill: 24 dp under the lowest card, centred, never into the 72 dp of the task bar. */
 fun closeAllUnder(cardsBottom: Int, w: Int, h: Int, density: Float): IntArray {
     val pw = (160 * density).toInt(); val ph = (48 * density).toInt()

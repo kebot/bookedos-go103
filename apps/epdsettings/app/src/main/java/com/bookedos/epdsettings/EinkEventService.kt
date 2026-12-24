@@ -183,6 +183,7 @@ class EinkEventService : AccessibilityService() {
         v.postDelayed({ attempt(5) }, 60)
         v.postDelayed({ done() }, 1500)   /* never left open if no answer comes */
     }
+    private var panelAskedAt = -10_000L
     private fun addEdgeStrip() {
         /* An invisible strip over the right half of the status bar. A swipe down on it opens the
            Quick Panel; the left half stays Android's pull-down (notifications). Accessibility
@@ -208,7 +209,10 @@ class EinkEventService : AccessibilityService() {
                     if (!opened) {
                         opened = true
                         val right = e.rawX > screenWidth() / 2   /* the width now: after a rotation dm still held the old one */
-                        emit(this, if (right) "OPEN_PANEL" else "OPEN_SHADE"); Log.i("EinkEvents", "edge strip swipe -> ${if (right) "quick panel" else "notifications"}")
+                        val t = android.os.SystemClock.uptimeMillis()
+                        val what = stripSwipe(go103Device, right, t - panelAskedAt)
+                        if (what == "OPEN_PANEL") panelAskedAt = t
+                        if (what != null) emit(this, what); Log.i("EinkEvents", "edge strip swipe -> ${what ?: "again, dropped"}")
                     }
                 }
                 when (e.actionMasked) {

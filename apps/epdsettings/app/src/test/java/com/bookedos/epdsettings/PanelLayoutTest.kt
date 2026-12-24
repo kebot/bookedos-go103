@@ -113,4 +113,16 @@ class PanelLayoutTest {
         assertEquals(listOf(780, 2027, 1080, 2117), closeAllUnder(1982, 1860, 2480, 1.875f).toList())
         assertEquals("on its side: clear of the task bar", 1860 - 135, closeAllUnder(1800, 2480, 1860, 1.875f)[3])
     }
+
+    @Test fun aSwipeOnTheStatusBar() {
+        assertEquals("OPEN_PANEL", stripSwipe(true, false, 9000)); assertEquals("OPEN_PANEL", stripSwipe(true, true, 9000))
+        assertEquals("again too soon", null, stripSwipe(true, false, 600))
+        assertEquals("the Go 7 as it was", "OPEN_SHADE", stripSwipe(false, false, 600)); assertEquals("OPEN_PANEL", stripSwipe(false, true, 600))
+    }
+
+    @Test fun theGo103AlwaysHasTheWayToTheNotifications() {
+        assertEquals(listOf("wifi", "alerts"), PanelLayout.forDevice(listOf("bright", "wifi"), true))
+        assertEquals("where the owner put it", listOf("alerts", "wifi"), PanelLayout.forDevice(listOf("alerts", "wifi"), true))
+        assertEquals(listOf("bright", "wifi"), PanelLayout.forDevice(listOf("bright", "wifi"), false))
+    }
 }
