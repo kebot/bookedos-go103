@@ -120,6 +120,12 @@ class PanelLayoutTest {
         assertEquals("the Go 7 as it was", "OPEN_SHADE", stripSwipe(false, false, 600)); assertEquals("OPEN_PANEL", stripSwipe(false, true, 600))
     }
 
+    @Test fun aTouchAndroidTookFromTheStrip() {
+        assertTrue("before the strip saw it move", takenSwipe(true, 0f, 1.86f)); assertTrue(takenSwipe(true, 50f, 1.86f))
+        assertFalse("upwards", takenSwipe(true, -10f, 1.86f))
+        assertFalse("the Go 7 as it was", takenSwipe(false, 5f, 1.86f)); assertTrue(takenSwipe(false, 12f, 1.86f))
+    }
+
     @Test fun theGo103AlwaysHasTheWayToTheNotifications() {
         assertEquals(listOf("wifi", "alerts"), PanelLayout.forDevice(listOf("bright", "wifi"), true))
         assertEquals("where the owner put it", listOf("alerts", "wifi"), PanelLayout.forDevice(listOf("alerts", "wifi"), true))

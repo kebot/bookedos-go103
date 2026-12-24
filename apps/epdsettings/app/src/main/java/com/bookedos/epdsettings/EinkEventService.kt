@@ -224,7 +224,7 @@ class EinkEventService : AccessibilityService() {
                         if (kotlin.math.hypot(e.rawX - downX, e.rawY - downY) > slop) moved = true
                         if (downY >= 0 && e.rawY - downY > 12 * dm.density) open()
                     }
-                    android.view.MotionEvent.ACTION_CANCEL -> { if (downY >= 0 && e.rawY - downY > 6 * dm.density) open(); downY = -1f }
+                    android.view.MotionEvent.ACTION_CANCEL -> { Log.i("EinkEvents", "edge strip: taken away ${(e.rawY - downY).toInt()} px down, ${(e.rawX - downX).toInt()} px across, ${e.eventTime - e.downTime} ms, opened $opened"); if (downY >= 0 && takenSwipe(go103Device, e.rawY - downY, dm.density)) open(); downY = -1f }
                     android.view.MotionEvent.ACTION_UP -> {
                         if (downY >= 0 && !opened && !moved) tapThrough(downX, downY, e.eventTime - e.downTime)
                         downY = -1f

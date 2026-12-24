@@ -11907,7 +11907,9 @@ int main(int argc, char **argv) {
            drag at all (2026-09-17: the light and the config changed, the hash never did), so ask SurfaceFlinger
            for the frame instead. A screencap costs ~200 ms of the loop, so only twice a second, and only while
            a finger is down, just lifted, or the config just changed (a slider writes it on every step). */
-        if (!changed && own_ui && !screen_off && !sleeping && t - own_probe_at >= 0.5 && !(t_down && t_moved && t_vert)
+        /* Go 10.3: not for a finger that was lifted before the page came up. The swipe that opens the Quick Panel is one: its
+           screencap held the panel's first drawing back by 0.4 s (2026-12-24). */
+        if (!changed && own_ui && !screen_off && !sleeping && !(IS_GO103 && (go103_panel_at > 0 || (!t_down && t_last_ev < fg_event_at))) && t - own_probe_at >= 0.5 && !(t_down && t_moved && t_vert)
             && ((t_down && !t_moved) || (!t_down && t - t_last_ev < 1.0) || t - conf_changed_at < 1.0)) {   /* not during a list scroll: those flip buffers and paint once on release */
             own_probe_at = t;
             force_sc = 1; int d = detect_region(); force_sc = 0;
