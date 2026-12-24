@@ -142,3 +142,9 @@ to 20 s for a lock page this tablet does not show. Now: nothing is sent until th
 cover is left to Android (it gets the sensor's POWER and WAKEUP keys), one GC16 flash per wake instead of two, and the grey lock screen
 is painted in GC16, not DU. Six rounds (power key events and the sensor's events injected): picture up 0.5 to 0.9 s after the display, no
 driver error. Trial 3's image still holds the older engine: load `out/epdbridge` again after each start of that trial.
+
+**Sleep picture sometimes missing (2026-12-24, reported by the owner, fixed in the engine).** With the display off the plane names no buffer
+any more, and the engine drew into the last one it had mapped, which could be the one before the last commit: the likely cause (the wrong
+buffer was not caught in the act). The picture now goes into every screen buffer held (two here), and is drawn again, twice at most, if
+the panel's frame counter has not moved by 20 within a second. 8 of 8 sleeps with a swipe running, no driver error. The swipe-up lock
+screen is off on the owner's word (`locksettings set-disabled true`): Android put the untouched lock screen back to sleep after 4 to 10 s.

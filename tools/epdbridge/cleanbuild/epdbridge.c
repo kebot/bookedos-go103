@@ -6681,30 +6681,60 @@ static void *state_poller(void *a) {
    buffer gets its own picture back right after the ioctl: SurfaceFlinger may repaint only parts of it at the wake.
    The files are 2480x1860 grey bytes, turned as the panel is; the owner's own picture comes first. */
 static void status_forget(void); static long go103_sleep_pics = 0;
+static int fb_dmabuf;   /* defined with the framebuffer code below */
+static double go103_pic_at = 0; static long go103_pic_f0 = -1;
 static void go103_sleep_picture(void) {
     if (!IS_GO103 || !cfg_go103_sleep_pic || panel_final) return;
     static const char *paths[] = { "/data/local/onyx/sleep.gray", "/system/etc/go103-sleep.gray" };
-    size_t n = (size_t)SCREEN_W * SCREEN_H, got = 0; unsigned char *pic = malloc(n), *save = malloc(n * 4);
-    for (int i = 0; pic && save && i < 2 && got != n; i++) {
+    size_t n = (size_t)SCREEN_W * SCREEN_H, got = 0; unsigned char *pic = malloc(n);
+    for (int i = 0; pic && i < 2 && got != n; i++) {
         struct stat st; int fd = open(paths[i], O_RDONLY | O_CLOEXEC); if (fd < 0) continue;
         got = 0; if (!fstat(fd, &st) && (size_t)st.st_size == n) for (ssize_t k; got < n && (k = read(fd, pic + got, n - got)) > 0; got += (size_t)k) {}
         close(fd);
     }
-    fb_open();
-    if (got != n || !fb_map || !fb_writable || fb_w < (unsigned)SCREEN_W || fb_h < (unsigned)SCREEN_H) { fprintf(stderr, "epdbridge: sleep picture: %s\n", got != n ? "no file" : "no frame to draw in"); free(pic); free(save); return; }
-    unsigned char *map = fb_map; double t0 = now();
-    fb_sync(1, 1);
-    for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) {
-        unsigned char *row = map + (size_t)y * fb_pitch; const unsigned char *g = pic + (size_t)y * SCREEN_W; memcpy(save + (size_t)y * SCREEN_W * 4, row, (size_t)SCREEN_W * 4);
-        for (unsigned x = 0; x < (unsigned)SCREEN_W; x++, row += 4) { row[0] = row[1] = row[2] = g[x]; row[3] = 255; }
+    /* The driver takes the last frame Android committed. With the display off the plane names no buffer any more, and the one
+       mapped here last can be the one before (Android's black dozing frame came after it): the picture then went into the wrong
+       one ("the lock sometimes doesn't bring up the lock screen"). It is written into every screen buffer held here. */
+    double t0 = now(); int r = -1, bufs = 0; unsigned char *saves[FBC_N] = {0}, *map0 = fb_map; int dma0 = fb_dmabuf;
+    go103_pic_f0 = ebc_frames(); errno = ENODEV;
+    if (got == n) {
+        plot_fb(); map0 = fb_map; dma0 = fb_dmabuf;
+        for (int i = 0; i < FBC_N; i++) {
+            if (!fbc[i].map || !fbc[i].writable || fbc[i].w < (unsigned)SCREEN_W || fbc[i].h < (unsigned)SCREEN_H || !(saves[i] = malloc(n * 4))) continue;
+            fb_map = fbc[i].map; fb_dmabuf = fbc[i].dmabuf; fb_sync(1, 1); bufs++;
+            for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) {
+                unsigned char *row = fb_map + (size_t)y * fbc[i].pitch; const unsigned char *g = pic + (size_t)y * SCREEN_W; memcpy(saves[i] + (size_t)y * SCREEN_W * 4, row, (size_t)SCREEN_W * 4);
+                for (unsigned x = 0; x < (unsigned)SCREEN_W; x++, row += 4) { row[0] = row[1] = row[2] = g[x]; row[3] = 255; }
+            }
+            fb_sync(0, 1);
+        }
+        if (bufs) {
+            struct ebc_update u; memset(&u, 0, sizeof u);
+            u.width = SCREEN_W; u.height = SCREEN_H; u.waveform_mode = WAVE_GC16; u.update_mode = UPD_FULL; u.temp = 0x1000; u.update_marker = ++marker;
+            r = eng_ioctl_update(&u); status_forget(); busy_until = now() + 0.8;
+        }
+        int e = errno;
+        for (int i = 0; i < FBC_N; i++) if (saves[i]) {
+            fb_map = fbc[i].map; fb_dmabuf = fbc[i].dmabuf; fb_sync(1, 1);
+            for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) memcpy(fb_map + (size_t)y * fbc[i].pitch, saves[i] + (size_t)y * SCREEN_W * 4, (size_t)SCREEN_W * 4);
+            fb_sync(0, 1); free(saves[i]);
+        }
+        fb_map = map0; fb_dmabuf = dma0; errno = e;
     }
-    fb_sync(0, 1);
-    struct ebc_update u; memset(&u, 0, sizeof u);
-    u.width = SCREEN_W; u.height = SCREEN_H; u.waveform_mode = WAVE_GC16; u.update_mode = UPD_FULL; u.temp = 0x1000; u.update_marker = ++marker;
-    int r = eng_ioctl_update(&u); status_forget(); busy_until = now() + 0.8;
-    fb_sync(1, 1); for (unsigned y = 0; y < (unsigned)SCREEN_H; y++) memcpy(map + (size_t)y * fb_pitch, save + (size_t)y * SCREEN_W * 4, (size_t)SCREEN_W * 4); fb_sync(0, 1);
     if (r == 0) { go103_sleep_pics++; sleep_shown = 1; ux0 = -1; gx0 = -1; a2_ghost = 0; }
-    fprintf(stderr, "epdbridge: sleep picture %s (%.0f ms)\n", r == 0 ? "drawn" : strerror(errno), (now() - t0) * 1000); free(pic); free(save);
+    go103_pic_at = now();
+    fprintf(stderr, "epdbridge: sleep picture %s (%.0f ms, %d buffers)\n", r == 0 ? "drawn" : got != n ? "has no file" : strerror(errno), (now() - t0) * 1000, bufs); free(pic);
+    if (got != n) go103_pic_at = 0;
+}
+/* A second later the panel's frame counter must have moved by one GC16 at least; if not, the picture is drawn again, twice at most. */
+static void go103_sleep_check(double t) {
+    static int again = 0;
+    if (!screen_off) { go103_pic_at = 0; again = 0; return; }
+    if (go103_pic_at <= 0 || t - go103_pic_at < 1.0) return;
+    long f = ebc_frames(), d = f - go103_pic_f0; go103_pic_at = 0;
+    if ((sleep_shown && (f < 0 || go103_pic_f0 < 0 || d >= 20)) || again >= 2) return;
+    again++; fprintf(stderr, "epdbridge: sleep picture: the panel moved %ld frames, drawing it again\n", d);
+    go103_sleep_picture();
 }
 /* Go 10.3 (2026-12-24, the owner: "wake up goes to black screen"): Android's first frames after a wake are the black of its
    dozing screen, and the repaint due since the sleep put one on the glass. Nothing is sent after a wake until the picture is
@@ -6768,6 +6798,7 @@ static void screen_state_tick(void) { SECT("screen_state_tick");
 static void go103_screen_tick(void) {
     if (!IS_GO103) return;
     go103_wake_tick(now());
+    go103_sleep_check(now());
     static const prop_info *pi = NULL; static double look_at = 0; double t = now();
     if (!pi) { if (t < look_at) return; look_at = t + 1.0; pi = __system_property_find("debug.tracing.screen_state"); if (!pi) return; }
     char v[PROP_VALUE_MAX] = {0}; __system_property_read(pi, NULL, v);
