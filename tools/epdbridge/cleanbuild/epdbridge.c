@@ -12510,8 +12510,8 @@ int main(int argc, char **argv) {
         /* Go 10.3 (the owner: "the quick setting takes ages to appear"): the settle painted the panel 0.5 s after it was up, in GC16.
            It is black on white: shown at once in DU; the settle's quality paint follows as before and takes what DU leaves. */
         if (go103_panel_at > 0) {
-            if (screen_off || sleeping || pen_down || strcmp(fg_pkg, "com.bookedos.epdsettings") || t - go103_panel_at > 0.8) go103_panel_at = 0;
-            else if ((t - last_frame > 0.03 || t - go103_panel_at > 0.12) && t >= busy_until && !driver_busy(t) && plot_fb() && fb_map) {
+            if (screen_off || sleeping || pen_down || t - go103_panel_at > 0.8) go103_panel_at = 0;
+            else if (!strcmp(fg_pkg, "com.bookedos.epdsettings") /* the launcher can report itself once more in between: waited out */ && (t - last_frame > 0.03 || t - go103_panel_at > 0.12) && t >= busy_until && !driver_busy(t) && plot_fb() && fb_map) {
                 double since = t - go103_panel_at; go103_panel_at = 0;
                 struct ebc_update u; memset(&u, 0, sizeof u); u.width = SCREEN_W; u.height = SCREEN_H; u.waveform_mode = WAVE_A2; u.update_mode = UPD_PARTIAL; u.temp = 0x1000; u.update_marker = ++marker;
                 int rc = eng_ioctl_update(&u); dirty = 1; busy_until = now() + 0.3; fprintf(stderr, "epdbridge: quick panel shown in DU %.0f ms after its window (rc %d)\n", since * 1000, rc);
